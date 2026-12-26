@@ -48,9 +48,13 @@ omp acp ──initialize──▶ agentInfo.version
   落定后再跑插件遮蔽审计）；`/list-slash-command --refresh` 现场重探。
 - 探测的二进制/env：与 adapter 一致地经 `resolveCommand(cliPathOverride ?? 'omp')` 解析
   （pm2/systemd 的 daemon PATH 常常找不到 CLI，而会话是登录 shell 解析的），bot 的 `env`
-  一并注入（决定 profile 与 `skill:*` 可见性）。缓存**按 CLI + 二进制分槽**
-  （`<cliId>.json` / `<cliId>.<binHash8>.json`，内存、磁盘、单飞、退避全按槽），
-  两个 override 不同的 bot 各探各的，永不复用对方的名单；无 override 的 bot 用无后缀槽。
+  一并注入（决定 profile 与 `skill:*` 可见性）。提示只作用于**本 bot 自己的 CLI**
+  （`cliId === bot.config.cliId`）：会话冻在别的 CLI 上时按 `sessionCliPathOverride`
+  同一口径丢弃 override，绝不拿 codex 的二进制配着 ACP 参数去探 oh-my-pi。
+  缓存**按 CLI + 二进制 + env 哈希分槽**
+  （`<cliId>[.<binHash8>][@<envHash8>].json`，内存、磁盘、单飞、退避全按槽；env 只落
+  哈希、绝不落值），override 或 profile 不同的 bot 各探各的，永不复用对方的名单；
+  两者都没有的 bot 用无后缀槽。
 
 ## 3. 本地命令分类（不产生回复的必须能落账）
 
@@ -75,10 +79,13 @@ omp acp ──initialize──▶ agentInfo.version
 
 ## 4. 配置与可见性
 
-- `bots.json`：`nativePassthroughCommands: false` 关掉本 bot 的 catalog 合并（默认开）。
+- `bots.json` / Dashboard / `/botconfig`：`nativePassthroughCommands: false` 关掉本 bot 的 catalog 合并（默认开）。
   单条命令仍用 `disabledPassthroughCommands`，支持一个尾部通配（`/skill:*` 关掉整族
-  skill 命令；只认尾部 `*`，`normalizeDisabledPassthroughCommand` 与 deny-wins 判定
-  `isPassthroughDenied` 同名解析，dashboard / `/botconfig` / bots.json 三处口径一致）。
+  skill 命令；只认尾部 `*`）。口径一致性由同一组 `normalizeDisabledPassthroughCommand`
+  （写：`parseDisabledPassthroughCommandsInput` 挂在字段 `parseList` 上，`/botconfig`、
+  Dashboard API、Dashboard 芯片编辑器共用）与 `isPassthroughDenied`（读：路由、
+  冷启动集合、`/list-slash-command` 五段展示）保证；`/help` 的"另有 N 条原生命令"
+  只数真正生效的，和卡片 ④ 相等。
 - `/list-slash-command`：新增 ④ CLI 原生命令段（名字、条数、来源 = `<cli> <version>`
   自报 + 探测时间 / 兜底清单提示），`--refresh` 现场重探。⑤ 仍是文件系统自动发现。
 - 能力边界：本机制只对**有 live TUI / raw input 面**的 CLI 生效；

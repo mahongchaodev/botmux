@@ -6,7 +6,7 @@
  * they feed the on-disk cache and assert the hot-path read, never spawn a CLI.
  */
 import { createHash } from 'node:crypto';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -59,16 +59,18 @@ afterEach(() => {
   rmSync(cacheDir, { recursive: true, force: true });
 });
 
-function slotFile(cliId: string, binHint?: string): string {
-  if (!binHint) return join(cacheDir, `${cliId}.json`);
-  const hash = createHash('sha256').update(binHint).digest('hex').slice(0, 8);
-  return join(cacheDir, `${cliId}.${hash}.json`);
+function slotFile(cliId: string, binHint?: string, envHint?: string): string {
+  const hash = (v: string) => createHash('sha256').update(v).digest('hex').slice(0, 8);
+  const bin = binHint ? `.${hash(binHint)}` : '';
+  const env = envHint ? `@${envHint}` : '';
+  return join(cacheDir, `${cliId}${bin}${env}.json`);
 }
 
 function writeCatalog(cliId: string, payload: Record<string, unknown>): void {
   mkdirSync(cacheDir, { recursive: true });
   const binHint = typeof payload.binHint === 'string' ? payload.binHint : undefined;
-  writeFileSync(slotFile(cliId, binHint), JSON.stringify({ schema: 2, cliId, ...payload }));
+  const envHint = typeof payload.envHint === 'string' ? payload.envHint : undefined;
+  writeFileSync(slotFile(cliId, binHint, envHint), JSON.stringify({ schema: 2, cliId, ...payload }));
 }
 
 /** A probe stub that records the options it was called with. */
@@ -232,19 +234,60 @@ describe('probe wiring: hints, single-flight, background refresh', () => {
     __testOnly_configureNativeProbe('oh-my-pi', stub.probe);
     await warmNativeCommandCatalogs([
       { cliId: 'oh-my-pi', cliPathOverride: '/opt/omp-x', env: { HOME: '/tmp/h' } },
-      { cliId: 'oh-my-pi', cliPathOverride: '/opt/omp-x' },
+      // Same binary *and* same env content: one slot, one probe.
+      { cliId: 'oh-my-pi', cliPathOverride: '/opt/omp-x', env: { HOME: '/tmp/h' } },
       { cliId: 'claude-code' },
       {},
     ]);
     expect(stub.calls).toHaveLength(1);
     expect(stub.calls[0]).toMatchObject({ bin: '/opt/omp-x', env: { HOME: '/tmp/h' } });
-    expect(readNativeCommandCatalog('oh-my-pi', { bin: '/opt/omp-x' }))
+    expect(readNativeCommandCatalog('oh-my-pi', { bin: '/opt/omp-x', env: { HOME: '/tmp/h' } }))
       .toMatchObject({ source: 'probe', version: '1.0.0', binHint: '/opt/omp-x' });
     // A bot on the default binary is a different slot: it warms its own probe.
     await warmNativeCommandCatalogs([{ cliId: 'oh-my-pi', env: { HOME: '/tmp/h2' } }]);
     expect(stub.calls).toHaveLength(2);
     expect(stub.calls[1]).toMatchObject({ env: { HOME: '/tmp/h2' } });
     expect(stub.calls[1]?.bin).toBeUndefined();
+  });
+
+  it('never applies the bot override to a session frozen on another CLI', async () => {
+    // Bot config: codex + a codex binary override. A session frozen on
+    // `oh-my-pi` must probe the real `omp`, never spawn /opt/codex with ACP
+    // arguments (same scoping as sessionCliPathOverride / sessionSkipsBotEnvSet).
+    getBotMock.mockReturnValue({
+      config: { cliId: 'codex', cliPathOverride: '/opt/codex-bin', env: { HOME: '/tmp/codex-home' } },
+    });
+    const stub = stubProbe({ commands: [{ name: 'share' }] });
+    __testOnly_configureNativeProbe('oh-my-pi', stub.probe);
+    __testOnly_enableBackgroundRefresh(true);
+    resolvePassthroughCommands('app-x', 'oh-my-pi');
+    await vi.waitFor(() => expect(stub.calls.length).toBeGreaterThan(0));
+    expect(stub.calls[0]?.bin).toBeUndefined();
+    expect(stub.calls[0]?.env).toBeUndefined();
+  });
+
+  it('keeps one slot per env, so two bots with different profiles never share names', async () => {
+    // env selects the CLI profile → the advertised `skill:*` set. Two bots on
+    // the same binary but different env must not overwrite each other.
+    const stub = stubProbe({ commands: [{ name: 'skill:only-in-a' }] });
+    __testOnly_configureNativeProbe('oh-my-pi', stub.probe);
+    __testOnly_enableBackgroundRefresh(true);
+    readNativeCommandCatalog('oh-my-pi', { env: { HOME: '/tmp/a' } });
+    readNativeCommandCatalog('oh-my-pi', { env: { HOME: '/tmp/b' } });
+    await vi.waitFor(() => expect(stub.calls).toHaveLength(2));
+    expect(stub.calls.map(c => c.env?.HOME)).toEqual(['/tmp/a', '/tmp/b']);
+    // Each slot serves its own catalog, and the env identity is only persisted
+    // as a hash — never the values.
+    const a = readNativeCommandCatalog('oh-my-pi', { env: { HOME: '/tmp/a' } });
+    expect(a?.source).toBe('probe');
+    const files = readdirSync(cacheDir).filter(f => f.startsWith('oh-my-pi'));
+    expect(files).toHaveLength(2);
+    for (const f of files) {
+      const raw = readFileSync(join(cacheDir, f), 'utf8');
+      expect(raw).toContain('"envHint"');
+      expect(raw).not.toContain('/tmp/a');
+      expect(raw).not.toContain('/tmp/b');
+    }
   });
 });
 

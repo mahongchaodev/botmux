@@ -5,6 +5,7 @@ import {
   normalizePassthroughCommand,
   normalizeDisabledPassthroughCommand,
   isPassthroughDenied,
+  parseDisabledPassthroughCommandsInput,
   parseCustomPassthroughInput,
   slashInvocationHasArgs,
 } from '../src/core/passthrough-commands.js';
@@ -28,6 +29,17 @@ describe('disabledPassthroughCommands wildcard', () => {
     expect(normalizeDisabledPassthroughCommand('/')).toBeNull();
     // Daemon names are still dropped from the disabled list (they never pass through).
     expect(normalizeDisabledPassthroughCommand('/close')).toBeNull();
+  });
+
+  it('the config-editor writer keeps wildcards instead of dropping them', () => {
+    // Regression: stringList fell back to parseCustomPassthroughInput, whose
+    // exact-name shape rule silently dropped `/skill:*` on `/botconfig` write.
+    expect(parseDisabledPassthroughCommandsInput('/share /skill:*')).toEqual(['/share', '/skill:*']);
+    expect(parseDisabledPassthroughCommandsInput('/usage,/diff')).toEqual(['/usage', '/diff']);
+    expect(parseDisabledPassthroughCommandsInput('/skill:* /share')).toEqual(['/skill:*', '/share']);
+    expect(parseDisabledPassthroughCommandsInput('')).toEqual([]);
+    // Daemon names stay out: they never take the passthrough path.
+    expect(parseDisabledPassthroughCommandsInput('/close /share')).toEqual(['/share']);
   });
 
   it('deny-wins matches exact names and wildcard prefixes', () => {

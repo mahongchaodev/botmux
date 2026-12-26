@@ -50,7 +50,7 @@ import {
 import { DEFAULT_OWNER_REMINDER_QUIET_HOURS, normalizeOwnerReminderQuietHours } from '../../core/session-owner-reminder-quiet-hours.js';
 import { DEFAULT_SESSION_OWNER_REMINDER } from '../../core/session-owner-reminder-config.js';
 import type { OncallPresetOptions } from '../../services/oncall-preset-options.js';
-import { normalizePassthroughCommand, parseCustomPassthroughInput } from '../../core/passthrough-commands.js';
+import { normalizeDisabledPassthroughCommand, normalizePassthroughCommand, parseCustomPassthroughInput, parseDisabledPassthroughCommandsInput } from '../../core/passthrough-commands.js';
 import type { OncallGroupBusinessTarget } from '../../services/oncall-group-client.js';
 import type { OncallCustomFormMode, OncallFlowMode, OncallFormDisplay, OncallForwardMode, OncallGroupPolicy, OncallRouteOverrides, OncallRouteRule } from '../../services/oncall-group-policy.js';
 import { FeishuMentionAgentRow } from './entry-agent-field.js';
@@ -15591,7 +15591,7 @@ export function SlashCommandPermissionsSection(props: { supportsNative?:boolean;
   const [disabledDraft, setDisabledDraft] = useState('');
   const [disabledError, setDisabledError] = useState('');
   const disabledHelpId = useId();
-  const disabledTags = parseCustomPassthroughInput(disabledPassthrough);
+  const disabledTags = parseDisabledPassthroughCommandsInput(disabledPassthrough);
   const disabledTagSet = new Set(disabledTags);
   const [canTalk, setCanTalk] = useState(typeof props.bot.canTalkDaemonCommands === 'string' ? props.bot.canTalkDaemonCommands : '');
   const [bareRename, setBareRename] = useState(props.bot.bareRenamePassthrough === true);
@@ -15622,10 +15622,14 @@ export function SlashCommandPermissionsSection(props: { supportsNative?:boolean;
     setValue: (next: string) => void,
     setDraft: (next: string) => void,
     setError: (next: string) => void,
+    // 禁用名单与 custom 名单的唯一区别：允许一个尾部 `*`（`/skill:*` 关掉整族）。
+    // 默认仍是 custom 的精确名规则；rejected 时回落到精确名解析，保持原有报错路径。
+    normalize: (entry: string) => string | null = entry =>
+      normalizePassthroughCommand(entry.startsWith('/') ? entry : `/${entry}`),
   ): string | null {
     if (!text.trim()) return currentRaw;
     const entries = text.trim().split(/[,;\r\n]+|\s+(?=\/)/).map(entry => entry.trim()).filter(Boolean);
-    const normalized = entries.map(entry => normalizePassthroughCommand(entry.startsWith('/') ? entry : `/${entry}`));
+    const normalized = entries.map(normalize);
     if (!entries.length || normalized.some(command => !command)) {
       setError(tr('botDefaults.commandTagInvalid'));
       return null;
@@ -15642,7 +15646,15 @@ export function SlashCommandPermissionsSection(props: { supportsNative?:boolean;
   }
 
   function commitDisabledDraft(text = disabledDraft): string | null {
-    return commitTagDraft(text, disabledPassthrough, disabledTags, setDisabledPassthrough, setDisabledDraft, setDisabledError);
+    return commitTagDraft(
+      text,
+      disabledPassthrough,
+      disabledTags,
+      setDisabledPassthrough,
+      setDisabledDraft,
+      setDisabledError,
+      normalizeDisabledPassthroughCommand,
+    );
   }
 
   async function savePassthrough(): Promise<void> {

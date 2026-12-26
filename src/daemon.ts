@@ -29855,8 +29855,11 @@ async function publishMissingStartDirPicker(ds: DaemonSession, missingDir: strin
 }
 
 function coldStartPassthroughCommands(larkAppId: string, cliId?: string): ReadonlySet<string> {
-  const disabled = resolveBotDisabledPassthroughCommands(larkAppId);
-  return new Set(resolveAdapterDefaultPassthroughCommands(larkAppId, cliId).filter(c => !disabled.has(c)));
+  const disabled = [...resolveBotDisabledPassthroughCommands(larkAppId)];
+  // Wildcard-aware: this set gates the cold-start path, so an exact `has`
+  // would classify a `/comp*`-denied command as cold-start passthrough and
+  // let it travel one gate further than the routed set allows.
+  return new Set(resolveAdapterDefaultPassthroughCommands(larkAppId, cliId).filter(c => !isPassthroughDenied(disabled, c)));
 }
 
 /** Transport governing the Antigravity modal guards for a routing/delivery

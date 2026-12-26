@@ -452,11 +452,16 @@ function nativePassthroughEnabled(larkAppId?: string): boolean {
 
 /** Probe hints for the CLI-native catalog: the bot's own binary override and
  *  env, so both `/list-slash-command --refresh` and the periodic background
- *  refresh re-probe the binary this bot's sessions actually run. */
+ *  refresh re-probe the binary this bot's sessions actually run. Scoped to the
+ *  bot's **own** CLI, exactly like `sessionCliPathOverride` and
+ *  `sessionSkipsBotEnvSet`: a session frozen on another CLI must probe that
+ *  CLI's real binary, never spawn the bot's override with ACP arguments. */
 function nativeCatalogHints(cliId: string | undefined, larkAppId: string | undefined): NativeCatalogProbeHints | undefined {
   if (!cliId || !larkAppId) return undefined;
   try {
     const cfg = getBot(larkAppId).config;
+    const ownCli = cfg.cliId ?? 'claude-code';
+    if (cliId !== ownCli) return undefined;
     const bin = cfg.cliPathOverride?.trim();
     if (!bin && !cfg.env) return undefined;
     return { ...(bin ? { bin } : {}), ...(cfg.env ? { env: cfg.env } : {}) };
@@ -499,8 +504,12 @@ export function resolvePassthroughCommands(larkAppId?: string, cliIdOverride?: s
     if (narrow.length === 0) return new Set();
     const narrowed = new Set(narrow);
     if (includeCustom && larkAppId) {
-      for (const c of resolveBotDisabledPassthroughCommands(larkAppId)) {
-        narrowed.delete(c);
+      // Deny-wins with wildcards, same predicate as the main set: an exact
+      // `Set.has` here let `/comp*` deny a name the frameless path still
+      // advertised (idle auto-compact armed on a command delivery rejects).
+      const disabled = [...resolveBotDisabledPassthroughCommands(larkAppId)];
+      for (const c of [...narrowed]) {
+        if (isPassthroughDenied(disabled, c)) narrowed.delete(c);
       }
     }
     return narrowed;
@@ -9549,9 +9558,14 @@ export async function handleCommand(
         const helpNativeCliId = helpCliIdForPassthrough ?? (helpAppId
           ? (() => { try { return getBot(helpAppId).config.cliId; } catch { return undefined; } })()
           : undefined);
+        // Count only native names that actually survived adapter exclusions and
+        // the bot's deny list: `passthroughCommands` already has both applied,
+        // so intersecting keeps `/help`'s tally equal to ④ in the card.
+        const passthroughSet = new Set(passthroughCommands);
         const helpNative = new Set(
           nativePassthroughEnabled(helpAppId)
             ? nativePassthroughCommands(helpNativeCliId, nativeCatalogHints(helpNativeCliId, helpAppId))
+              .filter(c => passthroughSet.has(c))
             : [],
         );
         const listedPassthrough = passthroughCommands.filter(c => !helpNative.has(c));

@@ -279,9 +279,26 @@ export function isPassthroughDenied(disabled: Iterable<string>, cmd: string): bo
  * entries.
  */
 export function parseCustomPassthroughInput(raw: string): string[] {
+  return parsePassthroughListInput(raw, token =>
+    normalizePassthroughCommand(token.startsWith('/') ? token : `/${token}`));
+}
+
+/**
+ * `disabledPassthroughCommands` writer: the same tokenizing as
+ * {@link parseCustomPassthroughInput}, but each entry goes through the
+ * trailing-`*`-aware {@link normalizeDisabledPassthroughCommand}. Without this
+ * the generic `stringList` parser (which applies the exact-name shape rule)
+ * silently dropped `/skill:*` on `/botconfig` and Dashboard writes.
+ */
+export function parseDisabledPassthroughCommandsInput(raw: string): string[] {
+  return parsePassthroughListInput(raw, normalizeDisabledPassthroughCommand);
+}
+
+function parsePassthroughListInput(
+  raw: string,
+  normalize: (token: string) => string | null,
+): string[] {
   const out: string[] = [];
-  const normalize = (token: string) =>
-    normalizePassthroughCommand(token.startsWith('/') ? token : `/${token}`);
   const add = (token: string) => {
     const norm = normalize(token);
     if (norm) {
