@@ -113,6 +113,8 @@ describe('command schema ↔ /help 文案', () => {
       'help.workflow_run', 'help.workflow_cancel', 'help.tabs',
       // remote-runner 下放开启时条件替换 /adopt、/detach 原生帮助，命令本身仍在 schema（#3469/#3481）
       'help.remote_runner_adopt', 'help.remote_runner_detach',
+      // /help 透传节的收尾说明：CLI 原生命令目录折叠后的“另有 N 条”，不是任何命令的自身帮助
+      'help.passthrough_native_more',
     ]);
     for (const key of used) {
       if (/^help\.heading_/.test(key)) continue; // 节标题

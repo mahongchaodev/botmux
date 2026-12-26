@@ -155,7 +155,12 @@ async function submitQueuedFollowUp(h: ReturnType<typeof harness>, messageId: st
   }, 'queued follow-up', { mode: 'thread', rootMessageId: 'om_root' })).toBe(true);
 }
 
-function deliverPassthrough(h: ReturnType<typeof harness>, messageId: string, turnId?: string): void {
+function deliverPassthrough(
+  h: ReturnType<typeof harness>,
+  messageId: string,
+  turnId?: string,
+  seams: { local?: boolean; outputOnly?: boolean; reply?: ReturnType<typeof vi.fn> } = {},
+): void {
   h.ds.worker = { killed: false };
   const deliver = daemonEntry('deliverPassthroughToExistingSession', {
     isSessionTransferring: () => false, sessionStore: { updateSession: () => {} },
@@ -163,10 +168,15 @@ function deliverPassthrough(h: ReturnType<typeof harness>, messageId: string, tu
     buildTurnParticipants: () => ({ participants: [{ openId: 'ou_alice', isBot: false }], incomplete: false }),
     beginReplyTargetTurn,
     // The delivery path classifies local CLI commands per CLI and asks whether
-    // the payload only exists in the CLI's TUI (output-only notice); both are
-    // neutral here — their own behavior is covered in the native-catalog tests.
-    isLocalCliCommandFor: () => false,
-    isOutputOnlyCliCommandFor: () => false,
+    // the payload only exists in the CLI's TUI (output-only notice); neutral by
+    // default, flipped by the notice tests below.
+    isLocalCliCommandFor: () => seams.local ?? false,
+    isOutputOnlyCliCommandFor: () => seams.outputOnly ?? false,
+    // Only the output-only notice reaches these; every other case leaves them
+    // untouched.
+    sessionReply: seams.reply ?? vi.fn(async () => undefined),
+    tr: (key: string, vars?: Record<string, unknown>) => `${key}|${String(vars?.cmd ?? '')}`,
+    localeForBot: () => 'zh',
     invalidateIdleAutoCompactRetryForTurn: () => ({ changed: false }),
     sendWorkerSessionInput: () => true, trustedSessionController: () => undefined,
     mojoLivePatchForSession: () => undefined, beginNewTurn: () => {}, markPassthroughActivity: () => {},
@@ -1125,6 +1135,28 @@ describe('dispatch user IPC end-to-end identity binding', () => {
     restoreEntryCallerForDispatch(h, 'om_passthrough');
     await expectEntrySenderSigned(h, 'om_passthrough');
   });
+  it('tells the user once when a passthrough reply only exists in the CLI TUI', async () => {
+    const h = harness();
+    const reply = vi.fn(async () => 'om_notice');
+    deliverPassthrough(h, 'om_share', undefined, { local: true, outputOnly: true, reply });
+    await vi.waitFor(() => expect(reply).toHaveBeenCalledTimes(1));
+    const [anchor, text] = reply.mock.calls[0]! as unknown as [string, string];
+    expect(anchor).toBe('om_root');
+    expect(text).toBe('daemon.passthrough_output_only|/compact');
+  });
+
+  it('stays silent for a local toggle and survives a rejected notice', async () => {
+    const silent = vi.fn(async () => undefined);
+    deliverPassthrough(harness(), 'om_toggle', undefined, { local: true, outputOnly: false, reply: silent });
+    await new Promise(resolve => setTimeout(resolve, 10));
+    expect(silent).not.toHaveBeenCalled();
+    // A failed notice must not become an unhandled rejection (the daemon has no
+    // handler for those, so it would exit).
+    const failing = vi.fn(async () => { throw new Error('lark down'); });
+    deliverPassthrough(harness(), 'om_share_fail', undefined, { local: true, outputOnly: true, reply: failing });
+    await vi.waitFor(() => expect(failing).toHaveBeenCalledTimes(1));
+  });
+
   it('keeps a cascade turn pinned to the real message without authenticating the derived turn id', async () => {
     const h = harness();
     deliverPassthrough(h, 'om_passthrough', 'om_passthrough#c1');

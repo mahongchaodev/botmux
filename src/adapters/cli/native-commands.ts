@@ -26,11 +26,13 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { resolveBotmuxDataDir } from '../../core/data-dir.js';
-import { normalizePassthroughCommand, SLASH_COMMAND_SHAPE } from '../../core/passthrough-commands.js';
+import { MAX_SLASH_COMMAND_LENGTH, normalizePassthroughCommand, SLASH_COMMAND_SHAPE } from '../../core/passthrough-commands.js';
 import { probeOmpNativeCommands, type NativeSlashCommandSpec } from './omp-native-commands.js';
 import { nativeCommandFallback } from './native-command-tables.js';
 
 const CACHE_SCHEMA = 2;
+/** Largest timestamp `Date` can represent; anything above makes `toISOString` throw. */
+const MAX_DATE_MS = 8.64e15;
 const NATIVE_CATALOG_TTL_MS = 12 * 60 * 60_000;
 /** After a failed probe, wait this long before retrying from the hot path. */
 const NATIVE_CATALOG_RETRY_MS = 10 * 60_000;
@@ -217,7 +219,9 @@ function readCachedCatalog(
     const commands = raw.commands.flatMap((entry): NativeSlashCommandSpec[] => {
       const record = typeof entry === 'object' && entry !== null ? entry as Record<string, unknown> : undefined;
       const name = typeof record?.name === 'string' ? record.name : '';
-      if (!SLASH_COMMAND_SHAPE.test(`/${name}`)) return [];
+      // Bound the length like the parser does: a hostile/hand-edited entry must
+      // not bloat the routing set or push the card past Feishu's size limit.
+      if (name.length > MAX_SLASH_COMMAND_LENGTH || !SLASH_COMMAND_SHAPE.test(`/${name}`)) return [];
       return [{
         name,
         ...(typeof record?.description === 'string' ? { description: record.description } : {}),
@@ -230,7 +234,10 @@ function readCachedCatalog(
       source: raw.source === 'probe' ? 'probe' : 'fallback',
       ...(typeof raw.version === 'string' ? { version: raw.version } : {}),
       ...(storedHint ? { binHint: storedHint } : {}),
-      probedAt: typeof raw.probedAt === 'number' ? raw.probedAt : 0,
+      // Only a timestamp `Date` can render: a hand-edited cache otherwise
+      // crashes the card builder on every render, refreshes included.
+      probedAt: typeof raw.probedAt === 'number' && Number.isFinite(raw.probedAt)
+        && raw.probedAt > 0 && raw.probedAt < MAX_DATE_MS ? raw.probedAt : 0,
       commands,
     };
   } catch {

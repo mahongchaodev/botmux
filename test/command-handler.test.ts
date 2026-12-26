@@ -2973,6 +2973,42 @@ describe('PASSTHROUGH_COMMANDS set', () => {
       vi.mocked(getBot).mockImplementation(previous);
     }
   });
+
+  it('passes the probed native catalog to the card and re-probes it on --refresh', async () => {
+    const previous = vi.mocked(getBot).getMockImplementation()!;
+    const cacheDir = mkdtempSync(join(tmpdir(), 'botmux-slashlist-native-'));
+    const native = await import('../src/adapters/cli/native-commands.js');
+    native.__testOnly_configureNativeCommandCache(cacheDir);
+    const probe = vi.fn(async () => ({
+      commands: [{ name: 'share' }, { name: 'skill:lark-cli' }],
+      version: '19.6.1',
+    }));
+    native.__testOnly_configureNativeProbe('oh-my-pi', { probe });
+    try {
+      const bot = defaultGetBot('app-1');
+      bot.config.cliId = 'oh-my-pi';
+      // Deny-wins reaches the card section too, not just the router.
+      bot.config.disabledPassthroughCommands = ['/skill:*'];
+      vi.mocked(getBot).mockReturnValue(bot);
+
+      const ds = makeDaemonSession({ session: makeSession({ cliId: 'oh-my-pi' }) });
+      const deps = makeDeps(ds);
+      await handleCommand('/list-slash-command', ROOT_ID, makeLarkMessage('/list-slash-command --refresh'), deps, LARK_APP_ID);
+
+      expect(probe).toHaveBeenCalledTimes(1);
+      const params = JSON.parse((deps.sessionReply as ReturnType<typeof vi.fn>).mock.calls[0][1] as string) as {
+        native?: { names: string[]; source: string; version?: string };
+      };
+      expect(params.native).toMatchObject({ source: 'probe', version: '19.6.1' });
+      expect(params.native!.names).toContain('/share');
+      expect(params.native!.names).not.toContain('/skill:lark-cli');
+    } finally {
+      native.__testOnly_configureNativeProbe('oh-my-pi', undefined);
+      native.__testOnly_configureNativeCommandCache(undefined);
+      rmSync(cacheDir, { recursive: true, force: true });
+      vi.mocked(getBot).mockImplementation(previous);
+    }
+  });
 });
 
 describe('parseSlashCommandInvocation', () => {
@@ -7280,6 +7316,41 @@ describe('handleCommand', () => {
         expect(passthroughLine).not.toContain('/status');
       } finally {
         vi.mocked(getBot).mockImplementation(defaultGetBot as any);
+      }
+    });
+
+    it('folds only catalog-only native names behind the pointer', async () => {
+      // Regression: subtracting every native name from the passthrough line hid
+      // `/model` `/compact` (the catalog re-lists them) on an oh-my-pi bot.
+      const previous = vi.mocked(getBot).getMockImplementation()!;
+      const cacheDir = mkdtempSync(join(tmpdir(), 'botmux-help-native-'));
+      const native = await import('../src/adapters/cli/native-commands.js');
+      native.__testOnly_configureNativeCommandCache(cacheDir);
+      writeFileSync(join(cacheDir, 'oh-my-pi.json'), JSON.stringify({
+        schema: 2, cliId: 'oh-my-pi', source: 'probe', probedAt: Date.now(),
+        commands: [{ name: 'compact' }, { name: 'model' }, { name: 'skill:lark-cli' }],
+      }));
+      try {
+        vi.mocked(getBot).mockImplementation(((id: string = 'app-1') => {
+          const b = defaultGetBot(id);
+          b.config.cliId = 'oh-my-pi';
+          return b;
+        }) as any);
+
+        const deps = makeDeps(makeDaemonSession({ session: makeSession({ cliId: 'oh-my-pi' }) }));
+        await handleCommand('/help', ROOT_ID, makeLarkMessage('/help'), deps, LARK_APP_ID);
+
+        const replyContent = (deps.sessionReply as ReturnType<typeof vi.fn>).mock.calls[0][1] as string;
+        const passthroughLine = replyContent.split('\n').find(line => line.startsWith('/compact ')) ?? '';
+        expect(passthroughLine).toContain('/model');
+        expect(passthroughLine).toContain('/compact');
+        expect(passthroughLine).not.toContain('/skill:lark-cli');
+        // The pointer still counts the catalog-only names (tally == card ④).
+        expect(replyContent).toContain('/list-slash-command');
+      } finally {
+        native.__testOnly_configureNativeCommandCache(undefined);
+        rmSync(cacheDir, { recursive: true, force: true });
+        vi.mocked(getBot).mockImplementation(previous);
       }
     });
 

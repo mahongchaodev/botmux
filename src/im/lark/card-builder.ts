@@ -506,6 +506,9 @@ export function getCliDisplayName(cliId: CliId): string {
  *  `<`/`>` are escaped too so an attacker-controlled name (e.g. a foreign
  *  bot's app name surfaced in the grant card) cannot inject a literal
  *  `<at id=…></at>` tag and spoof a mention in a `lark_md` body. */
+/** Largest timestamp `Date` can represent; anything above makes `toISOString` throw. */
+const MAX_DATE_MS = 8.64e15;
+
 function escapeMd(s: string): string {
   return s.replace(/[*_~`\[\]\\<>]/g, c => `\\${c}`);
 }
@@ -943,9 +946,14 @@ export function buildSlashListCard(
   const nativeOrdinal = params.native ? CIRCLED[3] : undefined;
   if (params.native) {
     const { names, source, version, probedAt } = params.native;
-    const stamp = probedAt > 0 ? new Date(probedAt).toISOString().slice(0, 16).replace('T', ' ') : '—';
+    // Both come from the probed CLI / its cache file: escape like `cliName`
+    // (a raw `<at id=…>` would ping the group) and never let a nonsense
+    // timestamp reach `toISOString` (RangeError would kill the whole card).
+    const stamp = Number.isFinite(probedAt) && probedAt > 0 && probedAt < MAX_DATE_MS
+      ? new Date(probedAt).toISOString().slice(0, 16).replace('T', ' ')
+      : '—';
     const sourceNote = source === 'probe'
-      ? t('slashlist.part_native_source_probe', { cliName: escapeMd(cliName), version: version ?? '—', time: stamp }, locale)
+      ? t('slashlist.part_native_source_probe', { cliName: escapeMd(cliName), version: escapeMd(version ?? '—'), time: stamp }, locale)
       : t('slashlist.part_native_source_fallback', undefined, locale);
     const MAX_NATIVE = 120;
     const shown = names.slice(0, MAX_NATIVE);

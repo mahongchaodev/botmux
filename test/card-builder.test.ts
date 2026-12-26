@@ -818,6 +818,55 @@ describe('buildSlashListCard', () => {
     expect(withNative).toContain('⑤ Auto-discovered');
   });
 
+  it('caps the native list and points at the rest', () => {
+    const names = Array.from({ length: 130 }, (_, i) => `/cmd${i}`);
+    const markdown = parse(buildSlashListCard({
+      cliName: 'oh-my-pi', builtin: [], custom: [], discovered: [],
+      workingDir: '/workspace', mcpServers: [],
+      native: { names, source: 'probe', version: '1.0.0', probedAt: Date.now() },
+    }, 'en')).body.elements
+      .filter((element: any) => element.tag === 'markdown')
+      .map((element: any) => element.content)
+      .join('\n');
+    // 120 rendered, the remaining 10 behind the pointer — a 100+ name wall
+    // must not blow the card size limit.
+    expect(markdown).toContain('`/cmd119`');
+    expect(markdown).not.toContain('`/cmd120`');
+    expect(markdown).toContain('10');
+  });
+
+  it('escapes the CLI-reported version so it cannot spoof a mention', () => {
+    const md = (params: Record<string, unknown>) => parse(buildSlashListCard({
+      cliName: 'Claude Code', builtin: ['/clear'], custom: [], discovered: [],
+      workingDir: '/workspace', mcpServers: [], ...params,
+    }, 'en')).body.elements
+      .filter((element: any) => element.tag === 'markdown')
+      .map((element: any) => element.content)
+      .join('\n');
+    const markdown = md({
+      native: { names: ['/share'], source: 'probe', version: '<at id=all></at>', probedAt: Date.now() },
+    });
+    expect(markdown).not.toContain('<at id=all>');
+    expect(markdown).toContain('\\<at id=all\\>');
+  });
+
+  it('renders an unrenderable probe timestamp as a dash instead of throwing', () => {
+    // `new Date(1e20).toISOString()` throws; the value comes from the cache file.
+    const build = (probedAt: number) => () => buildSlashListCard({
+      cliName: 'Claude Code', builtin: [], custom: [], discovered: [],
+      workingDir: '/workspace', mcpServers: [],
+      native: { names: ['/share'], source: 'probe', version: '1.0.0', probedAt },
+    }, 'en');
+    expect(build(1e20)).not.toThrow();
+    const card = parse(build(1e20)());
+    const markdown = card.body.elements
+      .filter((element: any) => element.tag === 'markdown')
+      .map((element: any) => element.content)
+      .join('\n');
+    expect(markdown).toContain('—');
+    expect(build(Date.now())()).toBeTruthy();
+  });
+
   it('renders discovered commands in an auto-height table', () => {
     const card = parse(buildSlashListCard({
       cliName: 'codex',

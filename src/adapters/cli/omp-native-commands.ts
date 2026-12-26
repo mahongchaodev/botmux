@@ -23,6 +23,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import { MAX_SLASH_COMMAND_LENGTH } from '../../core/passthrough-commands.js';
 import { resolveCommandAsync } from './registry.js';
 
 export interface NativeSlashCommandSpec {
@@ -53,7 +54,9 @@ export function parseNativeCommandCatalog(payload: unknown): NativeSlashCommandS
     const record = asRecord(raw);
     if (!record) continue;
     const name = (typeof record.name === 'string' ? record.name.trim() : '').replace(/^\//, '').toLowerCase();
-    if (!name || seen.has(name)) continue;
+    // Bounded like `description`/`inputHint`: an over-long name still satisfies
+    // the `/`-shape rule and would bloat the cache, the routing set and the card.
+    if (!name || name.length > MAX_SLASH_COMMAND_LENGTH || seen.has(name)) continue;
     seen.add(name);
     const description = typeof record.description === 'string' && record.description.trim()
       ? record.description.trim().slice(0, 200)

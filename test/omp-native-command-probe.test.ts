@@ -42,6 +42,41 @@ function epipeBin(): string {
   return path;
 }
 
+/** A bin that speaks just enough ACP: answer `initialize`, then advertise a
+ *  catalog once `session/new` arrives. Proves the success path — the only real
+ *  source of catalog data — including field paths, version capture and dedupe. */
+function catalogBin(): string {
+  const path = join(dir, 'catalog-omp');
+  writeFileSync(path, [
+    '#!/bin/sh',
+    'read -r _init',
+    'printf \'{"jsonrpc":"2.0","id":1,"result":{"agentInfo":{"version":"9.9.9"}}}\\n\'',
+    'read -r _new',
+    'printf \'{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"available_commands_update","availableCommands":[{"name":"/Alpha","description":"first"},{"name":"alpha"},{"name":"skill:demo"}]}}}\\n\'',
+    'sleep 1',
+    '',
+  ].join('\n'));
+  chmodSync(path, 0o755);
+  return path;
+}
+
+/** A bin that answers nothing until it has read TWO request lines: only a
+ *  pipelining client gets past this. The probe must send `session/new` after
+ *  `initialize` is answered, so it times out here. */
+function serialOnlyBin(): string {
+  const path = join(dir, 'serial-omp');
+  writeFileSync(path, [
+    '#!/bin/sh',
+    'read -r _first',
+    'read -r _second',
+    'printf \'{"jsonrpc":"2.0","method":"session/update","params":{"update":{"sessionUpdate":"available_commands_update","availableCommands":[{"name":"too-early"}]}}}\\n\'',
+    'sleep 1',
+    '',
+  ].join('\n'));
+  chmodSync(path, 0o755);
+  return path;
+}
+
 describe('probeOmpNativeCommands process edges', () => {
   it('survives a CLI that closes stdin mid-handshake', async () => {
     // Without a stdin 'error' listener this rejects the whole process.
@@ -57,5 +92,20 @@ describe('probeOmpNativeCommands process edges', () => {
   it('rejects with the spawn error when the binary does not exist', async () => {
     await expect(probeOmpNativeCommands({ bin: join(dir, 'missing-omp'), timeoutMs: 5_000 }))
       .rejects.toThrow();
+  });
+
+  it('returns the advertised catalog and the self-reported version', async () => {
+    const result = await probeOmpNativeCommands({ bin: catalogBin(), timeoutMs: 8_000 });
+    expect(result.version).toBe('9.9.9');
+    // Names are trimmed, de-slashed, lowercased and deduped at parse time; the
+    // `/` shape and daemon-shadow rules apply later in the passthrough layer.
+    expect(result.commands.map(c => c.name)).toEqual(['alpha', 'skill:demo']);
+    expect(result.commands[0]).toMatchObject({ description: 'first' });
+  });
+
+  it('does not pipeline session/new before initialize is answered', async () => {
+    // A pipelining client satisfies this fixture; a serial one times out.
+    await expect(probeOmpNativeCommands({ bin: serialOnlyBin(), timeoutMs: 2_000 }))
+      .rejects.toThrow(/timed out after 2000ms/);
   });
 });

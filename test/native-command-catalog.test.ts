@@ -104,6 +104,15 @@ describe('parseNativeCommandCatalog', () => {
     expect(parsed[1]!.description).toHaveLength(200);
   });
 
+  it('drops names past the length bound', () => {
+    const parsed = parseNativeCommandCatalog([
+      { name: 'share' },
+      { name: 'x'.repeat(65) },
+      { name: 'y'.repeat(64) },
+    ]);
+    expect(parsed.map(c => c.name)).toEqual(['share', 'y'.repeat(64)]);
+  });
+
   it('returns nothing for non-array payloads', () => {
     expect(parseNativeCommandCatalog(undefined)).toEqual([]);
     expect(parseNativeCommandCatalog({ availableCommands: [] })).toEqual([]);
@@ -140,6 +149,30 @@ describe('native command catalog cache', () => {
       commands: [{ name: 'close' }, { name: 'share' }],
     });
     expect(nativePassthroughCommands('oh-my-pi')).toEqual(['/share']);
+  });
+
+  it('ignores over-long names from a hostile or hand-edited cache', () => {
+    // A 300-char kebab name still satisfies the `/` shape rule; without the
+    // length bound it reaches the routing set and the card payload.
+    writeCatalog('oh-my-pi', {
+      source: 'probe',
+      probedAt: Date.now(),
+      commands: [{ name: 'share' }, { name: 'x'.repeat(300) }],
+    });
+    expect(nativePassthroughCommands('oh-my-pi')).toEqual(['/share']);
+  });
+
+  it('never hands the card builder a timestamp it cannot render', () => {
+    // `new Date(1e20).toISOString()` throws; the value used to flow straight
+    // from the cache file into the card, killing `/list-slash-command`.
+    writeCatalog('oh-my-pi', {
+      source: 'probe', probedAt: 1e20, version: '1.0.0', commands: [{ name: 'share' }],
+    });
+    expect(readNativeCommandCatalog('oh-my-pi')?.probedAt).toBe(0);
+    // A real probe timestamp still survives the same read.
+    writeCatalog('oh-my-pi', { source: 'probe', probedAt: Date.now(), commands: [{ name: 'share' }] });
+    __testOnly_configureNativeCommandCache(cacheDir);
+    expect(readNativeCommandCatalog('oh-my-pi')?.probedAt).toBeGreaterThan(0);
   });
 
   it('ignores a corrupt cache file instead of failing the hot path', () => {
@@ -265,6 +298,71 @@ describe('probe wiring: hints, single-flight, background refresh', () => {
     }
   });
 
+  it('re-probes a stale catalog in the background while serving the cached set', async () => {
+    // A CLI upgrade must be picked up without waiting for a daemon restart; the
+    // hot path keeps answering from the cached catalog until the probe lands.
+    writeCatalog('oh-my-pi', {
+      source: 'probe', probedAt: Date.now() - 13 * 60 * 60_000, commands: [{ name: 'share' }],
+    });
+    const stub = stubProbe({ commands: [{ name: 'todo' }] });
+    __testOnly_configureNativeProbe('oh-my-pi', stub.probe);
+    __testOnly_enableBackgroundRefresh(true);
+    expect(nativePassthroughCommands('oh-my-pi')).toEqual(['/share']);
+    await vi.waitFor(() => expect(stub.calls).toHaveLength(1));
+    await vi.waitFor(() => expect(nativePassthroughCommands('oh-my-pi')).toEqual(['/todo']));
+  });
+
+  it('keeps a current catalog without probing it', async () => {
+    writeCatalog('oh-my-pi', {
+      source: 'probe', probedAt: Date.now(), commands: [{ name: 'share' }],
+    });
+    const stub = stubProbe({ commands: [{ name: 'todo' }] });
+    __testOnly_configureNativeProbe('oh-my-pi', stub.probe);
+    __testOnly_enableBackgroundRefresh(true);
+    expect(nativePassthroughCommands('oh-my-pi')).toEqual(['/share']);
+    await vi.waitFor(() => expect(nativePassthroughCommands('oh-my-pi')).toEqual(['/share']));
+    expect(stub.calls).toHaveLength(0);
+  });
+
+  it('backs off after a failed probe instead of respawning per message', async () => {
+    writeCatalog('oh-my-pi', {
+      source: 'probe', probedAt: Date.now() - 13 * 60 * 60_000, commands: [{ name: 'share' }],
+    });
+    let calls = 0;
+    __testOnly_configureNativeProbe('oh-my-pi', {
+      probe: async () => { calls += 1; throw new Error('acp exploded'); },
+    });
+    __testOnly_enableBackgroundRefresh(true);
+    expect(nativePassthroughCommands('oh-my-pi')).toEqual(['/share']);
+    await vi.waitFor(() => expect(calls).toBe(1));
+    // Same slot on the next inbound messages: the retry gate holds.
+    nativePassthroughCommands('oh-my-pi');
+    nativePassthroughCommands('oh-my-pi');
+    await new Promise(resolve => setTimeout(resolve, 20));
+    expect(calls).toBe(1);
+    expect(nativePassthroughCommands('oh-my-pi')).toEqual(['/share']);
+  });
+
+  it('never replaces the served catalog with an empty probe result', async () => {
+    writeCatalog('oh-my-pi', {
+      source: 'probe', version: '19.6.1', probedAt: Date.now(), commands: [{ name: 'share' }],
+    });
+    const stub = stubProbe({ commands: [] });
+    __testOnly_configureNativeProbe('oh-my-pi', stub.probe);
+    await expect(refreshNativeCommandCatalog('oh-my-pi')).resolves.toBeUndefined();
+    expect(stub.calls).toHaveLength(1);
+    expect(nativePassthroughCommands('oh-my-pi')).toEqual(['/share']);
+    expect(readNativeCommandCatalog('oh-my-pi')).toMatchObject({ source: 'probe', version: '19.6.1' });
+  });
+
+  it('survives a throwing probe: the previous catalog still serves', async () => {
+    writeCatalog('oh-my-pi', { source: 'probe', probedAt: Date.now(), commands: [{ name: 'share' }] });
+    __testOnly_configureNativeProbe('oh-my-pi', { probe: async () => { throw new Error('boom'); } });
+    await expect(refreshNativeCommandCatalog('oh-my-pi')).resolves.toBeUndefined();
+    expect(nativePassthroughCommands('oh-my-pi')).toEqual(['/share']);
+    expect(readFileSync(slotFile('oh-my-pi'), 'utf8')).toContain('"share"');
+  });
+
   it('warms the same scoped slot the read path consults', async () => {
     // Regression: warm used to ignore `scope`, so an envUnset bot warmed the
     // bare slot, served the fallback table, and left the plugin shadow audit
@@ -379,6 +477,20 @@ describe('isLocalCliCommandFor', () => {
     expect(effective.has('/skill:other')).toBe(false);
     expect(effective.has('/share')).toBe(true);
   });
+
+  it('the wildcard holds on the narrow framed surface and the blocked-command notice', async () => {
+    // Frameless CLIs reach the seam through the narrow framed set, not the main
+    // one; the notice path classifies independently. Both must honour `/comp*`.
+    getBotMock.mockReturnValue({
+      config: { cliId: 'atomcode', disabledPassthroughCommands: ['/comp*'] },
+    });
+    const { classifyBlockedPassthroughCommand } = await import('../src/core/command-handler.js');
+    expect(resolvePassthroughCommands('app-x', 'atomcode').has('/compact')).toBe(false);
+    expect(classifyBlockedPassthroughCommand('/compact', 'app-x', 'atomcode')).toMatchObject({
+      kind: 'disabled_by_bot',
+      cmd: '/compact',
+    });
+  });
 });
 describe('resolvePassthroughCommands × native catalog', () => {
   it('adds the native catalog on top of the fixed allowlist', () => {
@@ -395,6 +507,14 @@ describe('resolvePassthroughCommands × native catalog', () => {
     const effective = resolvePassthroughCommands(undefined, 'oh-my-pi');
     expect(effective.has('/share')).toBe(false);
     expect(effective.has('/todo')).toBe(true);
+  });
+
+  it('never merges the native catalog when custom commands are excluded', () => {
+    // Dashboard defaults preview passes includeCustom=false; a 130-name merge
+    // there would render the bloat the caller is trying to avoid.
+    const effective = resolvePassthroughCommands(undefined, 'oh-my-pi', false);
+    expect(effective.has('/share')).toBe(false);
+    expect(effective.has('/compact')).toBe(true);
   });
 
   it('keeps other CLIs (no catalog) on the fixed allowlist', () => {

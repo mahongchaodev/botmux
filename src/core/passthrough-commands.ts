@@ -90,6 +90,11 @@ export function isLocalCliCommand(cmd: string): boolean {
  * recognized as a command by the restriction gate.
  */
 export const SLASH_COMMAND_SHAPE = /^\/[a-z0-9][a-z0-9:_-]*$/;
+/** Longest accepted command name: an over-long name still satisfies
+ *  {@link SLASH_COMMAND_SHAPE}, and the CLI-native catalog caches whatever the
+ *  CLI advertises — bound it so one entry cannot bloat the routing set or the
+ *  card payload. */
+export const MAX_SLASH_COMMAND_LENGTH = 64;
 
 /** Runner adapters speak a framed stdin protocol, not an interactive TUI; ebsd
  * requires every user message to pass through its service-user envelope and
