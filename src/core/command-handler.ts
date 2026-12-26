@@ -83,7 +83,7 @@ import { handleDashboardCommand } from './dashboard-command/index.js';
 import { handleProjectGroupRoles } from './dashboard-command/groups.js';
 import { handleGroupSessionsCommand } from './group-sessions-command.js';
 import { ALL_CLI_IDS, cliAliasesSelecting, createCliAdapterSync, resolveCliName } from '../adapters/cli/registry.js';
-import { nativePassthroughCommands, readNativeCommandCatalog, refreshNativeCommandCatalog } from '../adapters/cli/native-commands.js';
+import { nativePassthroughCommands, readNativeCommandCatalog, refreshNativeCommandCatalog, type NativeCatalogProbeHints } from '../adapters/cli/native-commands.js';
 import type { CliId, ResumableSession } from '../adapters/cli/types.js';
 import { resolveCliRuntime, runtimeInstallationKey } from '../adapters/cli/runtime.js';
 import { cliSelectionSnapshot, sessionCliPathOverride } from './cli-selection-snapshot.js';
@@ -450,6 +450,21 @@ function nativePassthroughEnabled(larkAppId?: string): boolean {
   }
 }
 
+/** Probe hints for the CLI-native catalog: the bot's own binary override and
+ *  env, so both `/list-slash-command --refresh` and the periodic background
+ *  refresh re-probe the binary this bot's sessions actually run. */
+function nativeCatalogHints(cliId: string | undefined, larkAppId: string | undefined): NativeCatalogProbeHints | undefined {
+  if (!cliId || !larkAppId) return undefined;
+  try {
+    const cfg = getBot(larkAppId).config;
+    const bin = cfg.cliPathOverride?.trim();
+    if (!bin && !cfg.env) return undefined;
+    return { ...(bin ? { bin } : {}), ...(cfg.env ? { env: cfg.env } : {}) };
+  } catch {
+    return undefined;
+  }
+}
+
 export function resolvePassthroughCommands(larkAppId?: string, cliIdOverride?: string, includeCustom = true, transport?: 'terminal' | 'acp'): Set<string> {
   const effective = new Set(PASSTHROUGH_COMMANDS);
   if (!larkAppId && !cliIdOverride) return effective;
@@ -499,7 +514,7 @@ export function resolvePassthroughCommands(larkAppId?: string, cliIdOverride?: s
   // exclusions so the adapter (or a bot via disabledPassthroughCommands) can
   // still prune a native command that opens a blocking modal.
   if (nativePassthroughEnabled(larkAppId)) {
-    for (const c of nativePassthroughCommands(effectiveCliId)) effective.add(c);
+    for (const c of nativePassthroughCommands(effectiveCliId, nativeCatalogHints(effectiveCliId, larkAppId))) effective.add(c);
   }
   for (const c of resolveAdapterExcludedPassthroughCommands(larkAppId, effectiveCliId, transport)) {
     effective.delete(c);
@@ -9384,11 +9399,12 @@ export async function handleCommand(
 
       case '/list-slash-command':
       case '/slash': {
-        // 列出本 bot 当前可用的 slash 命令，分四段：
+        // 列出本 bot 当前可用的 slash 命令，分五段（卡片编号与本次顺序一致）：
         //   ① botmux 固定放行的透传白名单（PASSTHROUGH_COMMANDS）
         //   ② 当前 CLI adapter 默认透传命令（defaultPassthroughCommands）
         //   ③ 用户在 bots.json 自定义配置的额外透传命令（customPassthroughCommands）
-        //   ④ 文件系统自动发现的 CLI 自定义命令 / skill / 插件
+        //   ④ CLI 自报的原生命令目录（adapters/cli/native-commands.ts）
+        //   ⑤ 文件系统自动发现的 CLI 自定义命令 / skill / 插件
         // MCP 的 /mcp__<server>__<prompt> 需运行时握手才能枚举，这里仅按 .mcp.json 提示 server 名。
         // 展示口径必须与 resolvePassthroughCommands 的实际路由一致：既有会话按其
         // 冻结的 CLI（session.cliId）解析，不偷读当前 bot 配置——否则切换默认 CLI 后
@@ -9477,16 +9493,18 @@ export async function handleCommand(
         // `--refresh` 现场重探一次；探测失败保留上一次缓存/内置兜底，展示口径与
         // resolvePassthroughCommands 一致（剔除 adapter 排除项与 bot 禁用项）。
         const nativeRefresh = /(?:^|\s)--refresh(?:\s|$)/.test(message.content ?? '');
+        const nativeHints = nativeCatalogHints(effectiveCliId, larkAppId ?? ds?.larkAppId);
         if (!noPassthrough && nativeRefresh) {
           await refreshNativeCommandCatalog(effectiveCliId, {
             ...(adapterPathOverride ? { bin: adapterPathOverride } : {}),
+            ...(botCfg?.env ? { env: botCfg.env } : {}),
           });
         }
         const nativeAllowed = !noPassthrough && nativePassthroughEnabled(larkAppId ?? ds?.larkAppId);
         const nativeNames = nativeAllowed
-          ? nativePassthroughCommands(effectiveCliId).filter(c => !adapterExcluded.has(c) && !botDisabled.has(c))
+          ? nativePassthroughCommands(effectiveCliId, nativeHints).filter(c => !adapterExcluded.has(c) && !botDisabled.has(c))
           : [];
-        const nativeCatalog = nativeAllowed ? readNativeCommandCatalog(effectiveCliId) : undefined;
+        const nativeCatalog = nativeAllowed ? readNativeCommandCatalog(effectiveCliId, nativeHints) : undefined;
 
         const delegatedCommands = [...sessionDelegatedSlashCommands(botCfg, ds, config.daemon.backendType)];
         const card = buildSlashListCard(
@@ -9521,6 +9539,17 @@ export async function handleCommand(
           ? guardTransportFromEnv(ds?.initConfig?.env ?? botCfg?.env)
           : undefined;
         const passthroughCommands = [...resolvePassthroughCommands(helpAppId, helpCliIdForPassthrough, true, helpTransport)];
+        // The CLI-native catalog can be 100+ names; listing them all turns
+        // `/help` into a wall. They keep their own surface (`/list-slash-command`).
+        const helpNativeCliId = helpCliIdForPassthrough ?? (helpAppId
+          ? (() => { try { return getBot(helpAppId).config.cliId; } catch { return undefined; } })()
+          : undefined);
+        const helpNative = new Set(
+          nativePassthroughEnabled(helpAppId)
+            ? nativePassthroughCommands(helpNativeCliId, nativeCatalogHints(helpNativeCliId, helpAppId))
+            : [],
+        );
+        const listedPassthrough = passthroughCommands.filter(c => !helpNative.has(c));
         const delegatedCommands = sessionDelegatedSlashCommands(botCfg, ds, config.daemon.backendType);
         const helpCliId = ds?.session.cliLaunchSnapshot?.cliId ?? ds?.session.cliId ?? botCfg?.cliId ?? '';
         const help = [
@@ -9572,7 +9601,9 @@ export async function handleCommand(
           '',
           t('help.heading_passthrough', { cliName }, loc),
           // 展示当前 bot 实际生效的透传集合：固定白名单 + adapter 默认 + 有效自定义项。
-          passthroughCommands.join(' '),
+          // 原生命令目录名单独指路，避免几十上百条把帮助刷屏。
+          listedPassthrough.join(' '),
+          ...(helpNative.size > 0 ? [t('help.passthrough_native_more', { n: String(helpNative.size) }, loc)] : []),
           '',
           t('help.heading_schedule', undefined, loc),
           t('help.schedule_create', undefined, loc),

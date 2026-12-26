@@ -25,12 +25,12 @@ vi.mock('../src/services/session-store.js', async (importOriginal) => ({
   },
 }));
 
+import { isLocalCliCommand } from '../src/core/passthrough-commands.js';
 import {
   IDLE_AUTO_COMPACT_DEFAULT_MINUTES,
   IDLE_AUTO_COMPACT_TURN_PREFIX,
   applyIdleAutoCompactSetting,
   clearIdleAutoCompactStretch,
-  isLocalCliCommand,
   noteIdleAutoCompactDirectInput,
   noteIdleAutoCompactTranscriptClock,
   noteIdleAutoCompactRefused,

@@ -840,11 +840,11 @@ function clipDesc(desc?: string): string {
 }
 
 /**
- * Build the `/list-slash-command` card (schema 2.0): a coloured header and four
+ * Build the `/list-slash-command` card (schema 2.0): a coloured header and five
  * sections — ① fixed passthrough allowlist, ② adapter-default passthrough,
- * ③ user-configured custom passthrough, ④ auto-discovered CLI commands/skills/plugins
- * rendered as a paginated native table (command | description). An optional MCP
- * servers note is appended.
+ * ③ user-configured custom passthrough, ④ the CLI's own probed native command
+ * catalog, ⑤ auto-discovered CLI commands/skills/plugins rendered as a paginated
+ * native table (command | description). An optional MCP servers note is appended.
  */
 export function buildSlashListCard(
   params: {
@@ -939,7 +939,7 @@ export function buildSlashListCard(
     const { names, source, version, probedAt } = params.native;
     const stamp = probedAt > 0 ? new Date(probedAt).toISOString().slice(0, 16).replace('T', ' ') : '—';
     const sourceNote = source === 'probe'
-      ? t('slashlist.part_native_source_probe', { cliName, version: version ?? '—', time: stamp }, locale)
+      ? t('slashlist.part_native_source_probe', { cliName: escapeMd(cliName), version: version ?? '—', time: stamp }, locale)
       : t('slashlist.part_native_source_fallback', undefined, locale);
     const MAX_NATIVE = 120;
     const shown = names.slice(0, MAX_NATIVE);

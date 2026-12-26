@@ -13,14 +13,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   __testOnly_configureNativeCommandCache,
+  __testOnly_configureNativeProbe,
+  __testOnly_enableBackgroundRefresh,
+  nativeCommandProbeCliIds,
   nativePassthroughCommands,
   readNativeCommandCatalog,
   refreshNativeCommandCatalog,
   warmNativeCommandCatalogs,
 } from '../src/adapters/cli/native-commands.js';
+import { NATIVE_COMMAND_TABLES } from '../src/adapters/cli/native-command-tables.js';
 import { parseNativeCommandCatalog } from '../src/adapters/cli/omp-native-commands.js';
 import { isLocalCliCommandFor } from '../src/core/cli-local-commands.js';
-import { DAEMON_COMMANDS } from '../src/core/passthrough-commands.js';
+import { DAEMON_COMMANDS, LOCAL_CLI_COMMANDS } from '../src/core/passthrough-commands.js';
 
 // Adapter construction is a synchronous shell probe in the real registry; the
 // passthrough merge only needs the three capability lists.
@@ -50,12 +54,27 @@ beforeEach(() => {
 
 afterEach(() => {
   __testOnly_configureNativeCommandCache(undefined);
+  __testOnly_enableBackgroundRefresh(false);
   rmSync(cacheDir, { recursive: true, force: true });
 });
 
 function writeCatalog(cliId: string, payload: Record<string, unknown>): void {
   mkdirSync(cacheDir, { recursive: true });
-  writeFileSync(join(cacheDir, `${cliId}.json`), JSON.stringify({ schema: 1, cliId, ...payload }));
+  writeFileSync(join(cacheDir, `${cliId}.json`), JSON.stringify({ schema: 2, cliId, ...payload }));
+}
+
+/** A probe stub that records the options it was called with. */
+function stubProbe(result: { commands: { name: string }[]; version?: string }) {
+  const calls: { bin?: string; env?: NodeJS.ProcessEnv }[] = [];
+  return {
+    calls,
+    probe: {
+      probe: async (options: { bin?: string; env?: NodeJS.ProcessEnv }) => {
+        calls.push(options);
+        return { commands: result.commands, ...(result.version ? { version: result.version } : {}) };
+      },
+    },
+  };
 }
 
 describe('parseNativeCommandCatalog', () => {
@@ -136,6 +155,79 @@ describe('native command catalog cache', () => {
   });
 });
 
+describe('probe wiring: hints, single-flight, background refresh', () => {
+  it('keeps the probe registry and the fallback tables in sync', () => {
+    expect(nativeCommandProbeCliIds().length).toBeGreaterThan(0);
+    for (const cliId of nativeCommandProbeCliIds()) {
+      // A probe without a fallback table cannot serve the first boot; a table
+      // without a probe can never refresh. Neither may exist alone.
+      expect(NATIVE_COMMAND_TABLES[cliId]).toBeDefined();
+    }
+    // The CLI table carries only what the cross-CLI set does not already say.
+    for (const name of NATIVE_COMMAND_TABLES['oh-my-pi']!.local) {
+      expect(LOCAL_CLI_COMMANDS.has(`/${name}`)).toBe(false);
+    }
+  });
+
+  it('memoizes the normalized names the hot path reads per message', () => {
+    const first = nativePassthroughCommands('oh-my-pi');
+    expect(nativePassthroughCommands('oh-my-pi')).toBe(first);
+  });
+
+  it('ignores a legacy schema-1 cache file instead of trusting it', () => {
+    writeFileSync(join(cacheDir, 'oh-my-pi.json'), JSON.stringify({
+      schema: 1, cliId: 'oh-my-pi', source: 'probe', probedAt: Date.now(), commands: [{ name: 'share' }],
+    }));
+    expect(readNativeCommandCatalog('oh-my-pi')?.source).toBe('fallback');
+  });
+
+  it('re-probes on a different binary hint and keeps the hint in the cache', async () => {
+    writeCatalog('oh-my-pi', {
+      source: 'probe', probedAt: Date.now(), binHint: '/opt/omp-a', commands: [{ name: 'share' }],
+    });
+    const stub = stubProbe({ commands: [{ name: 'share' }, { name: 'todo' }], version: '9.9.9' });
+    __testOnly_configureNativeProbe('oh-my-pi', stub.probe);
+    __testOnly_enableBackgroundRefresh(true);
+    // Same hint: the cached catalog is current, so no probe is even started
+    // (the probe stub would record synchronously at call time).
+    readNativeCommandCatalog('oh-my-pi', { bin: '/opt/omp-a' });
+    await Promise.resolve();
+    expect(stub.calls).toHaveLength(0);
+    // Another bot's binary: the cached names belong to a different CLI build.
+    readNativeCommandCatalog('oh-my-pi', { bin: '/opt/omp-b' });
+    await vi.waitFor(() => expect(stub.calls).toHaveLength(1));
+    expect(stub.calls[0]).toMatchObject({ bin: '/opt/omp-b' });
+    expect(readNativeCommandCatalog('oh-my-pi', { bin: '/opt/omp-b' }))
+      .toMatchObject({ source: 'probe', version: '9.9.9', binHint: '/opt/omp-b' });
+  });
+
+  it('shares one probe between concurrent refreshes', async () => {
+    const stub = stubProbe({ commands: [{ name: 'share' }] });
+    __testOnly_configureNativeProbe('oh-my-pi', stub.probe);
+    const [a, b] = await Promise.all([
+      refreshNativeCommandCatalog('oh-my-pi', { bin: '/opt/omp-x' }),
+      refreshNativeCommandCatalog('oh-my-pi', { bin: '/opt/omp-x' }),
+    ]);
+    expect(stub.calls).toHaveLength(1);
+    expect(a).toBe(b);
+  });
+
+  it('warms one probe per CLI with that bot binary and env, then resolves', async () => {
+    const stub = stubProbe({ commands: [{ name: 'share' }], version: '1.0.0' });
+    __testOnly_configureNativeProbe('oh-my-pi', stub.probe);
+    await warmNativeCommandCatalogs([
+      { cliId: 'oh-my-pi', cliPathOverride: '/opt/omp-x', env: { HOME: '/tmp/h' } },
+      { cliId: 'oh-my-pi' },
+      { cliId: 'claude-code' },
+      {},
+    ]);
+    expect(stub.calls).toHaveLength(1);
+    expect(stub.calls[0]).toMatchObject({ bin: '/opt/omp-x', env: { HOME: '/tmp/h' } });
+    expect(readNativeCommandCatalog('oh-my-pi'))
+      .toMatchObject({ source: 'probe', version: '1.0.0', binHint: '/opt/omp-x' });
+  });
+});
+
 describe('isLocalCliCommandFor', () => {
   it('uses the CLI local table on top of the cross-CLI set', () => {
     expect(isLocalCliCommandFor('oh-my-pi', '/share')).toBe(true);
@@ -149,6 +241,10 @@ describe('isLocalCliCommandFor', () => {
     expect(isLocalCliCommandFor('claude-code', '/clear')).toBe(true);
     expect(isLocalCliCommandFor(undefined, '/model')).toBe(true);
     expect(isLocalCliCommandFor(undefined, '/share')).toBe(false);
+  });
+
+  it('treats a multiline body as prompt text, never as a local command', () => {
+    expect(isLocalCliCommandFor('oh-my-pi', '/share\nwhat about this')).toBe(false);
   });
 });
 describe('resolvePassthroughCommands × native catalog', () => {

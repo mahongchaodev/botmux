@@ -13,7 +13,7 @@
  *    read (memory → disk → static fallback table) used by
  *    `resolvePassthroughCommands` and `/list-slash-command`;
  *  - {@link refreshNativeCommandCatalog} runs the probe off the hot path and
- *    persists the result under `~/.botmux/native-commands/<cliId>.json`.
+ *    persists the result under `<dataDir>/native-commands/<cliId>.json`.
  *
  * Freshness: caches are re-probed after {@link NATIVE_CATALOG_TTL_MS}. A failed
  * probe never shrinks the effective set — the previous cache (or the static
@@ -21,17 +21,29 @@
  * probe on every inbound message.
  */
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
 import { join } from 'node:path';
 
+import { resolveBotmuxDataDir } from '../../core/data-dir.js';
 import { normalizePassthroughCommand, SLASH_COMMAND_SHAPE } from '../../core/passthrough-commands.js';
 import { probeOmpNativeCommands, type NativeSlashCommandSpec } from './omp-native-commands.js';
 import { nativeCommandFallback } from './native-command-tables.js';
 
-const CACHE_SCHEMA = 1;
-export const NATIVE_CATALOG_TTL_MS = 12 * 60 * 60_000;
+const CACHE_SCHEMA = 2;
+const NATIVE_CATALOG_TTL_MS = 12 * 60 * 60_000;
 /** After a failed probe, wait this long before retrying from the hot path. */
-export const NATIVE_CATALOG_RETRY_MS = 10 * 60_000;
+const NATIVE_CATALOG_RETRY_MS = 10 * 60_000;
+/** Floor for a re-probe forced by a *different* binary hint: short enough to
+ *  follow a bot switch, long enough that two bots alternating between two
+ *  binaries cannot spawn a probe per message. */
+const CATALOG_BIN_MISMATCH_REFRESH_MS = 60_000;
+
+/** Probe inputs that change the advertised surface: the bot's binary override
+ *  and its env (profile dir, provider keys → `skill:*` discoverability). */
+export interface NativeCatalogProbeHints {
+  /** Bot `cliPathOverride`, raw; the probe resolves it like the adapter does. */
+  readonly bin?: string;
+  readonly env?: NodeJS.ProcessEnv;
+}
 
 export interface NativeCommandCatalog {
   readonly cliId: string;
@@ -39,14 +51,16 @@ export interface NativeCommandCatalog {
   readonly source: 'probe' | 'fallback';
   /** CLI version reported by the probe, when it reports one. */
   readonly version?: string;
+  /** `bin` hint that produced this entry — a different override means the
+   *  cached names belong to another binary and must be re-probed. */
+  readonly binHint?: string;
   /** Probe timestamp (epoch ms); 0 for the static fallback. */
   readonly probedAt: number;
   readonly commands: readonly NativeSlashCommandSpec[];
 }
 
-interface NativeCommandProbe {
+export interface NativeCommandProbe {
   readonly probe: (options: { bin?: string; env?: NodeJS.ProcessEnv }) => Promise<{ commands: NativeSlashCommandSpec[]; version?: string }>;
-  readonly defaultBin?: string;
 }
 
 const NATIVE_COMMAND_PROBES: Readonly<Record<string, NativeCommandProbe>> = {
@@ -56,7 +70,14 @@ const NATIVE_COMMAND_PROBES: Readonly<Record<string, NativeCommandProbe>> = {
 const memory = new Map<string, NativeCommandCatalog>();
 const inflight = new Map<string, Promise<NativeCommandCatalog | undefined>>();
 const lastAttemptAt = new Map<string, number>();
+/** Last hints seen per CLI: a background refresh must re-probe the binary/env
+ *  the bot's sessions actually run, not bare `PATH` defaults. */
+const lastHints = new Map<string, NativeCatalogProbeHints>();
+/** `NativeCommandCatalog.commands` → normalized `/`-prefixed names, computed once. */
+const slashNames = new WeakMap<NativeCommandCatalog, readonly string[]>();
+const probeOverrides = new Map<string, NativeCommandProbe>();
 let cacheDirOverride: string | undefined;
+let backgroundRefreshEnabled = !(process.env.VITEST || process.env.NODE_ENV === 'test');
 
 /** Test seam: relocate the on-disk cache and drop every memo. */
 export function __testOnly_configureNativeCommandCache(dir?: string): void {
@@ -64,10 +85,32 @@ export function __testOnly_configureNativeCommandCache(dir?: string): void {
   memory.clear();
   inflight.clear();
   lastAttemptAt.clear();
+  lastHints.clear();
+  probeOverrides.clear();
 }
 
-export function nativeCommandCacheDir(): string {
-  return cacheDirOverride ?? join(homedir(), '.botmux', 'native-commands');
+/** Test seam: let the production background-refresh path run under vitest. */
+export function __testOnly_enableBackgroundRefresh(enabled = true): void {
+  backgroundRefreshEnabled = enabled;
+}
+
+/** Test seam: substitute a CLI's probe (`undefined` restores the builtin). */
+export function __testOnly_configureNativeProbe(cliId: string, probe?: NativeCommandProbe): void {
+  if (probe) probeOverrides.set(cliId, probe);
+  else probeOverrides.delete(cliId);
+}
+
+function probeFor(cliId: string): NativeCommandProbe | undefined {
+  return probeOverrides.get(cliId) ?? NATIVE_COMMAND_PROBES[cliId];
+}
+
+/** CLI ids with a live probe (`native-command-tables.ts` must cover each one). */
+export function nativeCommandProbeCliIds(): readonly string[] {
+  return Object.keys(NATIVE_COMMAND_PROBES);
+}
+
+function nativeCommandCacheDir(): string {
+  return cacheDirOverride ?? join(resolveBotmuxDataDir(), 'native-commands');
 }
 
 function cachePath(cliId: string): string {
@@ -93,6 +136,7 @@ function readCachedCatalog(cliId: string): NativeCommandCatalog | undefined {
       cliId,
       source: raw.source === 'probe' ? 'probe' : 'fallback',
       ...(typeof raw.version === 'string' ? { version: raw.version } : {}),
+      ...(typeof raw.binHint === 'string' && raw.binHint ? { binHint: raw.binHint } : {}),
       probedAt: typeof raw.probedAt === 'number' ? raw.probedAt : 0,
       commands,
     };
@@ -109,6 +153,7 @@ function writeCachedCatalog(catalog: NativeCommandCatalog): void {
       cliId: catalog.cliId,
       source: catalog.source,
       ...(catalog.version ? { version: catalog.version } : {}),
+      ...(catalog.binHint ? { binHint: catalog.binHint } : {}),
       probedAt: catalog.probedAt,
       commands: catalog.commands,
     }), { mode: 0o600 });
@@ -122,16 +167,33 @@ function isStale(catalog: NativeCommandCatalog): boolean {
     || Date.now() - catalog.probedAt > NATIVE_CATALOG_TTL_MS;
 }
 
+/** A concrete `bin` hint that differs from the one that produced the cache
+ *  means the names belong to another binary (per-bot `cliPathOverride`). An
+ *  absent hint is not a mismatch: the default-binary bot shares the slot. */
+function catalogBinMismatch(catalog: NativeCommandCatalog, hints: NativeCatalogProbeHints | undefined): boolean {
+  const requested = hints?.bin?.trim();
+  return !!requested && catalog.binHint !== requested;
+}
+
 /**
  * Synchronous catalog read for the routing hot path. Never spawns: an absent or
  * stale entry falls back to the bundled table and schedules a background
  * refresh (deduped, with a retry backoff per CLI).
  */
-export function readNativeCommandCatalog(cliId: string | undefined): NativeCommandCatalog | undefined {
+export function readNativeCommandCatalog(
+  cliId: string | undefined,
+  hints?: NativeCatalogProbeHints,
+): NativeCommandCatalog | undefined {
   if (!cliId) return undefined;
+  // Remember the newest hints so a background refresh re-probes the binary and
+  // env of the bot that is actually talking, not the daemon's bare PATH.
+  if (hints) lastHints.set(cliId, hints);
   const cached = memory.get(cliId);
   if (cached) {
     if (isStale(cached)) scheduleRefresh(cliId);
+    else if (catalogBinMismatch(cached, hints)) {
+      scheduleRefresh(cliId, { minIntervalMs: CATALOG_BIN_MISMATCH_REFRESH_MS });
+    }
     return cached;
   }
   const names = nativeCommandFallback(cliId);
@@ -142,6 +204,9 @@ export function readNativeCommandCatalog(cliId: string | undefined): NativeComma
   if (!loaded) return undefined;
   memory.set(cliId, loaded);
   if (isStale(loaded)) scheduleRefresh(cliId);
+  else if (catalogBinMismatch(loaded, hints)) {
+    scheduleRefresh(cliId, { minIntervalMs: CATALOG_BIN_MISMATCH_REFRESH_MS });
+  }
   return loaded;
 }
 
@@ -150,12 +215,22 @@ export function readNativeCommandCatalog(cliId: string | undefined): NativeComma
  * the same rules as every other passthrough source: illegal shapes and names
  * that would shadow a botmux daemon command are dropped.
  */
-export function nativePassthroughCommands(cliId: string | undefined): readonly string[] {
-  const catalog = readNativeCommandCatalog(cliId);
+export function nativePassthroughCommands(
+  cliId: string | undefined,
+  hints?: NativeCatalogProbeHints,
+): readonly string[] {
+  const catalog = readNativeCommandCatalog(cliId, hints);
   if (!catalog) return [];
-  return catalog.commands
-    .map(command => normalizePassthroughCommand(`/${command.name}`))
-    .filter((name): name is string => !!name);
+  // Normalization is pure, so it runs once per catalog object (hot path: this
+  // is read several times per inbound message).
+  let names = slashNames.get(catalog);
+  if (!names) {
+    names = Object.freeze(catalog.commands
+      .map(command => normalizePassthroughCommand(`/${command.name}`))
+      .filter((name): name is string => !!name));
+    slashNames.set(catalog, names);
+  }
+  return names;
 }
 
 /** Probe now (bypassing TTL/backoff) and persist. Undefined when the probe fails. */
@@ -165,13 +240,20 @@ export async function refreshNativeCommandCatalog(
 ): Promise<NativeCommandCatalog | undefined> {
   const existing = inflight.get(cliId);
   if (existing) return await existing;
-  const probe = NATIVE_COMMAND_PROBES[cliId];
+  const probe = probeFor(cliId);
   if (!probe) return memory.get(cliId);
+  const binHint = options.bin?.trim() || undefined;
+  if (binHint || options.env) {
+    lastHints.set(cliId, {
+      ...(binHint ? { bin: binHint } : {}),
+      ...(options.env ? { env: options.env } : {}),
+    });
+  }
   const pending = (async () => {
     lastAttemptAt.set(cliId, Date.now());
     try {
       const result = await probe.probe({
-        bin: options.bin ?? probe.defaultBin,
+        ...(binHint ? { bin: binHint } : {}),
         ...(options.env ? { env: options.env } : {}),
       });
       if (result.commands.length === 0) return memory.get(cliId);
@@ -179,6 +261,7 @@ export async function refreshNativeCommandCatalog(
         cliId,
         source: 'probe',
         ...(result.version ? { version: result.version } : {}),
+        ...(binHint ? { binHint } : {}),
         probedAt: Date.now(),
         commands: result.commands,
       };
@@ -195,31 +278,37 @@ export async function refreshNativeCommandCatalog(
   return await pending;
 }
 
-function scheduleRefresh(cliId: string): void {
-  if (process.env.VITEST || process.env.NODE_ENV === 'test') return;
-  if (!NATIVE_COMMAND_PROBES[cliId] || inflight.has(cliId)) return;
-  if (Date.now() - (lastAttemptAt.get(cliId) ?? 0) < NATIVE_CATALOG_RETRY_MS) return;
-  void refreshNativeCommandCatalog(cliId);
+function scheduleRefresh(cliId: string, options: { minIntervalMs?: number } = {}): void {
+  if (!backgroundRefreshEnabled) return;
+  if (!probeFor(cliId) || inflight.has(cliId)) return;
+  const floor = options.minIntervalMs ?? NATIVE_CATALOG_RETRY_MS;
+  if (Date.now() - (lastAttemptAt.get(cliId) ?? 0) < floor) return;
+  // Re-probe the binary/env of the bot that is talking, not the daemon's PATH.
+  void refreshNativeCommandCatalog(cliId, lastHints.get(cliId) ?? {});
 }
 
 /**
  * Warm (or re-probe) catalogs for the configured bots at daemon start. Bots
  * sharing a CLI id report it once — the catalog is a command-name list, not a
- * per-account surface.
+ * per-account surface. Resolves once every probe settled, so startup can
+ * re-derive the served set afterwards (e.g. the plugin shadow audit).
  */
-export function warmNativeCommandCatalogs(
+export async function warmNativeCommandCatalogs(
   bots: readonly { cliId?: string; cliPathOverride?: string; env?: NodeJS.ProcessEnv }[],
-): void {
+): Promise<void> {
   const seen = new Set<string>();
+  const pending: Promise<unknown>[] = [];
   for (const bot of bots) {
     const cliId = bot.cliId;
-    if (!cliId || seen.has(cliId) || !NATIVE_COMMAND_PROBES[cliId]) continue;
+    if (!cliId || seen.has(cliId) || !probeFor(cliId)) continue;
     seen.add(cliId);
-    const catalog = readNativeCommandCatalog(cliId);
-    if (catalog && catalog.source === 'probe' && !isStale(catalog)) continue;
-    void refreshNativeCommandCatalog(cliId, {
+    const hints: NativeCatalogProbeHints = {
       ...(bot.cliPathOverride ? { bin: bot.cliPathOverride } : {}),
       ...(bot.env ? { env: bot.env } : {}),
-    });
+    };
+    const catalog = readNativeCommandCatalog(cliId, hints);
+    if (catalog && catalog.source === 'probe' && !isStale(catalog) && !catalogBinMismatch(catalog, hints)) continue;
+    pending.push(refreshNativeCommandCatalog(cliId, hints).catch(() => undefined));
   }
+  await Promise.all(pending);
 }

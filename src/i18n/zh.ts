@@ -1718,6 +1718,7 @@ export const messages: Record<string, string> = {
   'help.vc': '/vc prepare <会议链接或会议号> - 将当前普通群设为会议准备群，并在开会后复用同一 Agent 会话',
   'help.summary': '@机器人 /summary - 读取当前话题或普通群配置范围内的历史消息并生成总结（默认最近 50 条 / 24 小时）',
   'help.heading_passthrough': '🔀 透传给 {cliName}（字面送达，供其内置 slash 命令处理）：',
+  'help.passthrough_native_more': '…另有 {n} 条 CLI 原生命令，用 /list-slash-command 查看',
   'help.heading_schedule': '⏰ 定时任务：',
   'help.schedule_create': '/schedule 每日17:50 帮我看AI新闻   - 创建定时任务（自然语言）',
   'help.schedule_list': '/schedule list                     - 查看所有定时任务',

@@ -15,8 +15,6 @@
 import { isLocalCliCommand } from './passthrough-commands.js';
 import { nativeCommandLocalSet } from '../adapters/cli/native-command-tables.js';
 
-const localSets = new Map<string, ReadonlySet<string>>();
-
 /**
  * True when `cmd` is answered locally by this CLI: either a cross-CLI local
  * command, or a member of the CLI's own curated local set. `cmd` may be a full
@@ -24,11 +22,10 @@ const localSets = new Map<string, ReadonlySet<string>>();
  */
 export function isLocalCliCommandFor(cliId: string | undefined, cmd: string): boolean {
   if (isLocalCliCommand(cmd)) return true;
-  if (!cliId) return false;
+  // Same fail-closed guard as the cross-CLI predicate: a multiline body is
+  // prompt text, never a local command (its first line could look like one).
+  if (!cliId || /[\r\n]/.test(cmd)) return false;
   const name = cmd.trim().split(/\s+/)[0]?.toLowerCase();
   if (!name) return false;
-  const local = localSets.get(cliId) ?? nativeCommandLocalSet(cliId);
-  if (!local) return false;
-  localSets.set(cliId, local);
-  return local.has(name.replace(/^\//, ''));
+  return nativeCommandLocalSet(cliId)?.has(name.replace(/^\//, '')) === true;
 }

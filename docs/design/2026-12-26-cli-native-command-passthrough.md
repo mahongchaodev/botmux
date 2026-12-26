@@ -25,8 +25,9 @@ omp acp ──initialize──▶ agentInfo.version
 - 探测：`src/adapters/cli/omp-native-commands.ts` —— 起一个短命 `omp acp`
   子进程（`--session-dir <tmp>`，临时目录），读到命令表立即 `SIGKILL` 并清理；
   默认 30s 超时，无模型请求、不落 session 文件。`parseNativeCommandCatalog` 是纯函数。
-- 缓存：`src/adapters/cli/native-commands.ts` —— `~/.botmux/native-commands/<cliId>.json`
-  （`0600`，schema+cliId 校验，坏文件按未命中处理），内存 Map 兜热路径。
+- 缓存：`src/adapters/cli/native-commands.ts` —— `<dataDir>/native-commands/<cliId>.json`
+  （`resolveBotmuxDataDir()`，`0600`，schema+cliId 校验，旧 schema/坏文件按未命中处理），
+  内存 Map 兜热路径。
   优先级：**内存 → 磁盘（probe）→ 静态兜底表**。TTL 12h，热路径读发现过期/缺失时
   后台刷新（每 CLI 单飞 + 失败 10min 退避）；进程内不阻塞任何入站消息。
 - 兜底：`src/adapters/cli/native-command-tables.ts` —— 纯数据，`oh-my-pi` 的
@@ -35,11 +36,21 @@ omp acp ──initialize──▶ agentInfo.version
 - 合并：`resolvePassthroughCommands` 在 adapter defaults 之后、adapter exclusions
   之前并入 catalog，因此 adapter 可排除、bot 可 `disabledPassthroughCommands`
   精确禁用（deny-wins）。名字统一过 `normalizePassthroughCommand`：非法形状丢弃，
-  **遮蔽 daemon 命令的丢弃**（`/retry` `/rename` 就属于这种），插件命令优先级不变。
+  **遮蔽 daemon 命令的丢弃**（`/retry` `/rename` 就属于这种）。
+- 与插件命令的优先级：路由器 ④ 透传闸先于 ⑤½ 插件闸，因此 catalog 里的名字会
+  **盖过**同名插件命令（与 `customPassthroughCommands` 的既有语义一致）。可观测差异是
+  本 bot 被透传占用的插件名从"固定白名单"扩大到"CLI 自报名单"，且 `/help` 仍会列出
+  被盖住的插件命令。daemon 启动时 `warnPluginCommandsShadowedByPassthrough` 改到探测
+  落定后跑一次（此前只对兜底表判），日志 `shadowed by passthrough` 可查。
 - 冷启动不变：catalog 只进 `passthrough` 集合，不进 `coldStartPassthrough`——
   空话题里单发 `/share` 不会凭空拉起会话。
-- 触发时机：daemon 启动 `warmNativeCommandCatalogs(getAllBots())` 后台预热；
-  `/list-slash-command --refresh` 现场重探。
+- 触发时机：daemon 启动 `warmNativeCommandCatalogs(getAllBots())` 后台预热（不 await，
+  落定后再跑插件遮蔽审计）；`/list-slash-command --refresh` 现场重探。
+- 探测的二进制/env：与 adapter 一致地经 `resolveCommand(cliPathOverride ?? 'omp')` 解析
+  （pm2/systemd 的 daemon PATH 常常找不到 CLI，而会话是登录 shell 解析的），bot 的 `env`
+  一并注入（决定 profile 与 `skill:*` 可见性）。缓存按 cliId 单槽并记录产生它的
+  `binHint`：出现**另一个** `cliPathOverride` 时视为过期重探（最小间隔 60s，避免两个 bot
+  交替时每消息起探测）；无 override 的 bot 复用同槽。
 
 ## 3. 本地命令分类（不产生回复的必须能落账）
 
@@ -55,6 +66,12 @@ omp acp ──initialize──▶ agentInfo.version
 - local 表刻意保守：`/compact` `/shake` `/handoff` `/commit` `/review` `/force`
   `/rename`（无参起标题会调模型）`/retry` 都不在其中 —— 漏标只会让卡片多等一次
   失败回合清扫，错标会丢掉真实回复。
+- local 表只列**跨 CLI 集合未覆盖**的项（`LOCAL_CLI_COMMANDS` 已有 `/model` `/fast`
+  `/effort` `/advisor` `/export` `/context` `/usage` `/plugins`），由
+  `test/native-command-catalog.test.ts` 的不变量守着，避免两边重复维护。
+- 表按 CLI 版本人工维护（当前 19.6.1）：CLI 升级只刷新 catalog、不刷新 local 表。
+  新命令落进"未标 local"分支 → 卡片按模型回合等待，由失败回合清扫兜底（宁可多等一次
+  清扫也不丢真实回复）；反过来误标才会丢回复，所以新增项必须有 CLI 侧证据。
 
 ## 4. 配置与可见性
 
@@ -65,6 +82,8 @@ omp acp ──initialize──▶ agentInfo.version
 - 能力边界：本机制只对**有 live TUI / raw input 面**的 CLI 生效；
   `cliHasNoRawPassthroughSurface` 的 runner（codex-app/mira/mir/dsh/ebsd/riff/…）
   提前返回窄集合，catalog 不参与。
+- `/help` 的透传行**不再展开** catalog（几十上百条会刷屏），改为一行指路
+  `/list-slash-command`；完整清单只在该卡片上。
 
 ## 5. 不改的东西
 
@@ -75,14 +94,33 @@ omp acp ──initialize──▶ agentInfo.version
 - 企微侧的 command trigger 校验仍用自己的集合（`wecomTriggerPassthrough`），
   未接 catalog —— 那是绑定校验面，不是聊天透传面，后续可单独接。
 
+## 5.1 已知边界（本期内不解决）
+
+- **只画在 TUI 面板里的输出无法回流**：`/share` `/dump` `/export` `/todo` `/jobs`
+  `/stats` `/perf` `/tools` `/context` `/usage` `/session` `/dirs` 用 `output()` 面板回显、
+  不写 transcript（已在 19.6.1 的 bundle 里核对 `/dump` `/share` 走 `t.output`）；标成
+  local 后卡片按"无需回复"结算，用户只看到命令执行成功。注意这不是本期引入的口径：
+  `/usage` `/context` `/export` 早在跨 CLI `LOCAL_CLI_COMMANDS` 里就是同一行为。候选解法：
+  settle 时把终端尾屏（`utils/terminal-renderer`）作为一条文本回帖，或对这些命令回一句
+  "输出仅在终端可见（/term 查看）"。
+- **持久模态（picker）命令**：`/session` `/switch` `/modelpreset` `/plugins`
+  `/marketplace` 之类可能长期占住 composer，`prompt_ready` 不再发生 → 后续入站排队，
+  直到用户关掉模态或重启 CLI。daemon 命令（如 `/term`）仍可用，可截图后 Esc 退出；是否
+  把它们放进 oh-my-pi 的 `excludedPassthroughCommands` 取决于"透传能力"与"卡住风险"的
+  取舍，本期按前者优先。
+- **多 bot 同一 CLI 的 override 差异**：缓存按 cliId 单槽，两个 bot 用不同
+  `cliPathOverride` 时互相覆盖（各自重探，60s 内不重复）。需要严格隔离时应改为
+  `<cliId>.<binHint>.json`。
+
 ## 6. 验证
 
 - `test/native-command-catalog.test.ts`：解析归一化、磁盘/兜底优先级、daemon 遮蔽、
-  坏缓存、bot 配置开关、deny-wins、`isLocalCliCommandFor`、`resolvePassthroughCommands`
-  合并与 adapter 排除。
+  坏缓存（含旧 schema 忽略）、bot 配置开关、deny-wins、`isLocalCliCommandFor`、
+  `resolvePassthroughCommands` 合并与 adapter 排除，以及探测接线：probe 注册表与兜底表
+  同步、`binHint` 变化触发重探、并发单飞、`warm` 透传 bin/env 并等落定。
 - 真机 `omp acp` 探测：19.6.1 → 133 条命令（56 条内置 + 77 条 `skill:*`），
   合并后 131 条生效（`/retry` `/rename` 被 daemon 遮蔽），缓存
-  `~/.botmux/native-commands/oh-my-pi.json`，重探耗时 ~1.7s。
+  `<dataDir>/native-commands/oh-my-pi.json`，重探耗时 ~1.7s。
 - 回归：`command-handler` / `local-passthrough-turn` / `idle-auto-compact` /
   `passthrough-capability-cache` / `antigravity-passthrough-guard` /
   `command-router-oracle-diff`。

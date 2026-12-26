@@ -45,22 +45,31 @@ const OH_MY_PI_COMMANDS: readonly string[] = [
 ];
 
 /**
+ * **Only** the oh-my-pi-specific additions to `LOCAL_CLI_COMMANDS`
+ * (`core/passthrough-commands.ts`), which already covers `/model` `/fast`
+ * `/effort` `/advisor` `/export` `/context` `/usage` `/plugins` for every CLI —
+ * listing them again here would be dead weight.
+ *
  * Deliberately excludes `/compact` `/shake` `/handoff` `/commit` `/review`
  * `/init` `/security` `/ratchet` `/autoresearch` `/force` `/rename` (title
  * generation calls the model) and `/retry` — each can emit an assistant turn.
  */
 const OH_MY_PI_LOCAL_COMMANDS: readonly string[] = [
-  'model', 'switch', 'fast', 'ultrafast', 'slow', 'effort', 'advisor', 'sampling',
-  'modelpreset', 'skillful', 'extended-context', 'computer', 'prewalk', 'browser',
-  'export', 'dump', 'trace', 'stats', 'perf', 'changelog', 'context', 'usage',
-  'tools', 'todo', 'jobs', 'session', 'pin', 'unpin', 'dirs', 'add-dir',
-  'remove-dir', 'plugins', 'reload-plugins', 'fresh', 'forget-approvals',
-  'share', 'marketplace', 'ssh',
+  'switch', 'ultrafast', 'slow', 'sampling', 'modelpreset', 'skillful',
+  'extended-context', 'computer', 'prewalk', 'browser', 'dump', 'trace', 'stats',
+  'perf', 'changelog', 'tools', 'todo', 'jobs', 'session', 'pin', 'unpin', 'dirs',
+  'add-dir', 'remove-dir', 'reload-plugins', 'fresh', 'forget-approvals', 'share',
+  'marketplace', 'ssh',
 ];
 
 export const NATIVE_COMMAND_TABLES: Readonly<Record<string, NativeCommandFallback>> = {
   'oh-my-pi': { commands: OH_MY_PI_COMMANDS, local: OH_MY_PI_LOCAL_COMMANDS },
 };
+
+/** `table.local` → Set, built once: the classifier sits on the per-message path. */
+const LOCAL_SETS: ReadonlyMap<string, ReadonlySet<string>> = new Map(
+  Object.entries(NATIVE_COMMAND_TABLES).map(([cliId, table]) => [cliId, new Set(table.local)]),
+);
 
 /** Static fallback command names (no `/` prefix) for a CLI, or `undefined`. */
 export function nativeCommandFallback(cliId: string | undefined): readonly string[] | undefined {
@@ -69,6 +78,5 @@ export function nativeCommandFallback(cliId: string | undefined): readonly strin
 
 /** Commands a CLI answers locally (no model turn). Undefined for unknown CLIs. */
 export function nativeCommandLocalSet(cliId: string | undefined): ReadonlySet<string> | undefined {
-  const table = cliId ? NATIVE_COMMAND_TABLES[cliId] : undefined;
-  return table ? new Set(table.local) : undefined;
+  return cliId ? LOCAL_SETS.get(cliId) : undefined;
 }

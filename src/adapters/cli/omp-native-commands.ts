@@ -13,10 +13,12 @@
  * Cost is one short-lived process (~1–2 s, no model request, no session file);
  * callers cache per binary version and only re-probe on staleness.
  */
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+
+import { resolveCommand } from './registry.js';
 
 export interface NativeSlashCommandSpec {
   /** Name WITHOUT the leading `/` (e.g. `compact`, `skill:lark-cli`). */
@@ -65,7 +67,8 @@ export function parseNativeCommandCatalog(payload: unknown): NativeSlashCommandS
 }
 
 export interface OmpCommandProbeOptions {
-  /** Resolved `omp` binary; defaults to `omp` on PATH. */
+  /** Bot `cliPathOverride` or a bare name; resolved like the adapter resolves
+   *  it (login/interactive shell PATH), not from the daemon's own PATH. */
   bin?: string;
   /** Effective bot/session env (profile, provider keys). Merged over process.env. */
   env?: NodeJS.ProcessEnv;
@@ -80,33 +83,42 @@ export interface OmpCommandProbeOptions {
 export async function probeOmpNativeCommands(
   options: OmpCommandProbeOptions = {},
 ): Promise<{ commands: NativeSlashCommandSpec[]; version?: string }> {
-  const bin = options.bin?.trim() || 'omp';
   const timeoutMs = options.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;
-  const probeDir = mkdtempSync(join(tmpdir(), 'botmux-omp-catalog-'));
-  const child = spawn(bin, ['--session-dir', probeDir, 'acp'], {
-    stdio: ['pipe', 'pipe', 'ignore'],
-    env: { ...process.env, ...(options.env ?? {}) },
-  });
-  let timedOut = false;
-  let spawnError: Error | undefined;
-  child.on('error', err => { spawnError = err; });
-  // Killing the child on timeout ends its stdout, which ends the async
-  // iteration below — no racing promise needed.
-  const timer = setTimeout(() => {
-    timedOut = true;
-    try { child.kill('SIGKILL'); } catch { /* already gone */ }
-  }, timeoutMs);
-  const write = (message: unknown) => {
-    try { child.stdin?.write(`${JSON.stringify(message)}\n`); } catch { /* stdin closed */ }
-  };
-
+  // A daemon started from pm2/systemd has a minimal PATH, while sessions are
+  // spawned through the adapter, which resolves the CLI in a login shell
+  // (`createOhMyPiAdapter`). Resolve the same way, or the probe fails on hosts
+  // where the CLI works and silently degrades to the static table.
+  const bin = resolveCommand(options.bin?.trim() || 'omp');
+  // Everything resource-holding stays inside the try: a synchronous `spawn`
+  // throw (invalid byte in the override) must not leak the probe directory.
+  let probeDir: string | undefined;
+  let child: ChildProcess | undefined;
+  let timer: NodeJS.Timeout | undefined;
   try {
+    probeDir = mkdtempSync(join(tmpdir(), 'botmux-omp-catalog-'));
+    child = spawn(bin, ['--session-dir', probeDir, 'acp'], {
+      stdio: ['pipe', 'pipe', 'ignore'],
+      env: { ...process.env, ...(options.env ?? {}) },
+    });
+    const proc = child;
+    let timedOut = false;
+    let spawnError: Error | undefined;
+    proc.on('error', err => { spawnError = err; });
+    // Killing the child on timeout ends its stdout, which ends the async
+    // iteration below — no racing promise needed.
+    timer = setTimeout(() => {
+      timedOut = true;
+      try { proc.kill('SIGKILL'); } catch { /* already gone */ }
+    }, timeoutMs);
+    const write = (message: unknown) => {
+      try { proc.stdin?.write(`${JSON.stringify(message)}\n`); } catch { /* stdin closed */ }
+    };
     write({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: 1, clientCapabilities: {} } });
     write({ jsonrpc: '2.0', id: 2, method: 'session/new', params: { cwd: probeDir, mcpServers: [] } });
     let version: string | undefined;
     let commands: NativeSlashCommandSpec[] = [];
-    if (child.stdout) {
-      for await (const message of readJsonLines(child.stdout)) {
+    if (proc.stdout) {
+      for await (const message of readJsonLines(proc.stdout)) {
         if (message.id === 1) {
           const agentInfo = asRecord(asRecord(message.result)?.agentInfo);
           if (typeof agentInfo?.version === 'string') version = agentInfo.version;
@@ -124,8 +136,10 @@ export async function probeOmpNativeCommands(
       : 'omp acp exited before advertising its command catalog');
   } finally {
     clearTimeout(timer);
-    try { child.kill('SIGKILL'); } catch { /* already gone */ }
-    try { rmSync(probeDir, { recursive: true, force: true }); } catch { /* best effort */ }
+    try { child?.kill('SIGKILL'); } catch { /* already gone */ }
+    if (probeDir) {
+      try { rmSync(probeDir, { recursive: true, force: true }); } catch { /* best effort */ }
+    }
   }
 }
 

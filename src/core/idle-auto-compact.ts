@@ -54,7 +54,6 @@
  */
 import type { DaemonSession } from './types.js';
 import { supportsNativeAutoCompactRuntime, type AutoCompactBlocker } from './auto-compact.js';
-import { isLocalCliCommand } from './passthrough-commands.js';
 import { KEEPALIVE_IN_FLIGHT_STALE_MS } from '../services/prompt-cache-policy.js';
 import type { PromptCacheKeepaliveRefusal } from './unattended-input-refusal.js';
 import {
@@ -63,8 +62,6 @@ import {
   type IdleAutoCompactNotifyMode,
   type ResolvedIdleAutoCompactPolicy,
 } from '../services/idle-auto-compact-policy.js';
-
-export { isLocalCliCommand };
 
 export interface IdleAutoCompactSetting {
   enabled: boolean;

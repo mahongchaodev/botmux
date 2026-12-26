@@ -240,6 +240,7 @@ type SessionPhase =
 | `/dashboard trae-login complete …` | URL 含占位符或换行时按讨论文本转给模型 | 始终保留在 sessionless 管理员控制路径，由子模块校验完整参数；私聊回调不写入可重放消息正文 | 防止格式错误使登录凭据进入模型或持久 Inbox；普通解释性正文保留原路由 | 本次变更 |
 | `/rewind [n\|n confirm]` | 未注册，整条当未知命令转发给 CLI | existingOnly daemon 命令；Claude Code 会话列出检查点、按轮次截断 CLI 原生 transcript 后重启；其它 CLI / 远端后端明确拒绝 | 用户级上下文回退（读到污染内容后可丢弃该轮）；执行前自动备份 transcript；不创建会话 | 本次变更 |
 | `/idlecompact [on\|off\|分钟]` | 未注册，整条当未知命令转发给 CLI | existingOnly daemon 命令；开关本会话的闲置自动压缩（闲置 N 分钟后自动 `/compact`）或查看状态；不支持的 CLI / 后端明确拒绝 | 与流式卡片「⏲️ 闲置自动压缩」按钮同一设置；不创建会话 | 本次变更 |
+| CLI 原生命令（oh-my-pi 自报 133 条，如 `/share` `/todo` `/jobs` `/skill:<x>`） | 不在任何集合，按 `unknown_slash` 当正文转发给模型 | 由 `resolvePassthroughCommands` 并入 catalog 后走 ④ 透传闸；~131 条生效（`/retry` `/rename` 被 daemon 遮蔽），`disabledPassthroughCommands` deny-wins；其中不发模型的子集（`/share` `/todo` …）按 local 在 idle 边沿结算 | 让 CLI 自己的命令面从 IM 直达而不必逐条进 `customPassthroughCommands`；catalog 不进 coldStart，也不进我们自己的 daemon 集合 | 本次变更（feat/cli-native-command-passthrough） |
 | Codex App 会话内 `/effort <档位>` | 无 raw 透传面，作为普通模型输入 | schema 按 `cliId: codex-app` 登记为只用于已有会话的 daemon 命令，通过原生设置接口更新；其它 CLI 仍透传 | 调整后续轮次推理强度；更新当前轮需显式启用实验特性 `step_model_switching`（默认关闭）；不创建模型轮次，CLI 专属命令不进入全局 daemon 集合 | #1817 |
 | Codex CLI 会话内 `/effort <档位>` | 原样透传，CLI 不识别 `/effort` | schema 匹配 `codex`，操作原生 `/model` 菜单；按新增的原生设置记录确认后保存会话设置 | 仅后续轮次生效；不创建或中断模型轮次，其它 CLI 继续透传 | 本次变更 |
 | Codex CLI/App `/effort <档位> [任务]` | 同行任务被当成档位拒绝，多行任务当讨论文字 | 有效档位后剩余文字为字面任务，支持同行/多行；原生强度确认后走接纳输入流程 | 不创建新会话；失败或会话变代时不投递任务并显示原任务；其它 CLI 解析行为保留 | #2370 后续 |

@@ -1721,6 +1721,7 @@ export const messages: Record<string, string> = {
   'help.vc': '/vc prepare <meeting link or number> - Use the current regular group as a preparation chat and reuse the same Agent session during the meeting',
   'help.summary': '@bot /summary - Read the current topic or configured regular-group history range and generate a summary (default: latest 50 messages / 24 hours)',
   'help.heading_passthrough': '🔀 Passthrough to {cliName} (forwarded verbatim to its built-in slash commands):',
+  'help.passthrough_native_more': '…plus {n} CLI-native commands: see /list-slash-command',
   'help.heading_schedule': '⏰ Scheduled tasks:',
   'help.schedule_create': '/schedule daily 17:50 summarize AI news  - create a scheduled task (natural language)',
   'help.schedule_list': '/schedule list                            - list all tasks',

@@ -30298,11 +30298,16 @@ function deliverPassthroughToExistingSession(
       : 'thread';
     // Passthrough is a raw CLI command (no @-mentions) — window is the sender only.
     // CLI-aware: the session's FROZEN CLI decides which of its own commands are
-    // answered locally (e.g. oh-my-pi's `/share`, `/todo`, `/dirs`).
-    const localCliCommand = isLocalCliCommandFor(
-      ds.session.cliLaunchSnapshot?.cliId ?? ds.session.cliId,
-      cmd,
-    );
+    // answered locally (e.g. oh-my-pi's `/share`, `/todo`, `/dirs`). The third
+    // arm matters: sessions persisted before `cliId` was recorded have neither a
+    // frozen id nor a launch snapshot, and routing resolves their CLI from the
+    // bot config — the classifier must agree or the local turn settles as
+    // `completed(nothing_to_send)` while the card stays answerRequired (failed).
+    let localCliId = ds.session.cliLaunchSnapshot?.cliId ?? ds.session.cliId;
+    if (!localCliId) {
+      try { localCliId = getBot(larkAppId).config.cliId; } catch { /* unknown bot */ }
+    }
+    const localCliCommand = isLocalCliCommandFor(localCliId, cmd);
     const passthroughWindow = buildTurnParticipants(larkAppId, turn.senderOpenId, turn.senderIsBot, undefined);
     beginReplyTargetTurn(ds, turn.replyRootId, turnId, new Date().toISOString(), {
       quoteOnly: substituteReplyMode === 'quote',
@@ -43266,7 +43271,6 @@ export async function startDaemon(botIndex?: number): Promise<void> {
 
   // Normalize legacy document-native watches before restore can close their old sessions.
   if (!cfg.apiOnly) normalizeDocNativeSubscriptionsBeforeSessionRestore(cfg.larkAppId);
-  warnPluginCommandsShadowedByPassthrough(cfg.larkAppId);
 
   // Restore active sessions from previous run
   const startupXpiQuarantineNotices = await restoreSessionsAndScheduleStartupRecovery({
@@ -43364,11 +43368,16 @@ export async function startDaemon(botIndex?: number): Promise<void> {
   // CLI-native slash-command catalogs (oh-my-pi via ACP, …) warm in the
   // background: the first inbound message must never wait for a probe, and a
   // stale/absent cache keeps serving the bundled fallback table meanwhile.
-  warmNativeCommandCatalogs(getAllBots().map(bot => ({
+  // The plugin shadow audit runs *after* the probes land: it must judge the set
+  // that will actually be served, not just the bundled fallback (a probed
+  // `/skill:*` family or a new CLI release can shadow a plugin name).
+  void warmNativeCommandCatalogs(getAllBots().map(bot => ({
     cliId: bot.config.cliId,
     ...(bot.config.cliPathOverride ? { cliPathOverride: bot.config.cliPathOverride } : {}),
     ...(bot.config.env ? { env: bot.config.env } : {}),
-  })));
+  }))).then(() => {
+    try { warnPluginCommandsShadowedByPassthrough(cfg.larkAppId); } catch { /* audit only */ }
+  }).catch(() => { /* a catalog probe must never fail startup */ });
   // The descriptor was intentionally published before restore so offline CLI
   // mutations delegate to this daemon.  Release those queued IPC calls only
   // after every durable owner is visible in the canonical registry.
