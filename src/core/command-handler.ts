@@ -9593,12 +9593,16 @@ export async function handleCommand(
           ? (() => { try { return getBot(helpAppId).config.cliId; } catch { return undefined; } })()
           : undefined);
         // Names any non-catalog source already contributes stay inline; only the
-        // catalog's own additions fold behind the pointer.
+        // catalog's own additions fold behind the pointer. The CLI here resolves
+        // exactly like `resolvePassthroughCommands` (frozen session CLI, else the
+        // bot's configured one), so the two sets can never diverge.
+        const helpPassthroughCliId = (() => {
+          if (helpCliIdForPassthrough) return helpCliIdForPassthrough;
+          try { return helpAppId ? getBot(helpAppId).config.cliId : undefined; } catch { return undefined; }
+        })();
         const helpContributedElsewhere = new Set<string>([
           ...PASSTHROUGH_COMMANDS,
-          ...(helpCliIdForPassthrough
-            ? resolveAdapterDefaultPassthroughCommands(helpAppId, helpCliIdForPassthrough, helpTransport)
-            : []),
+          ...resolveAdapterDefaultPassthroughCommands(helpAppId, helpPassthroughCliId, helpTransport),
           ...(botCfg?.customPassthroughCommands ?? [])
             .map(normalizePassthroughCommand)
             .filter((c): c is string => !!c),
