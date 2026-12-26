@@ -50,7 +50,7 @@ import { upsertBotInfoEntries } from '../../services/bots-info-store.js';
 import { BoundedMap } from '../../utils/bounded-map.js';
 import { serializeByAnchor } from '../../utils/anchor-serializer.js';
 import { expandHomePath } from '../../utils/working-dir.js';
-import { parseSlashCommandInvocation, resolvePassthroughCommands, resolveReservedPassthroughCommands } from '../../core/command-handler.js';
+import { parseSlashCommandInvocation, resolveReservedPassthroughCommands } from '../../core/command-handler.js';
 import { classifySlash } from '../../core/command-router.js';
 import { commandSpec, isBuiltinMentionlessInvocation, isBuiltinSlashCommandName, DAEMON_COMMANDS } from '../../core/command-schema.js';
 import { pluginCommandGateway } from '../../core/plugins/commands/runtime.js';
@@ -5021,7 +5021,12 @@ export async function recoverIngressGapOnce(input: {
   const pacer = input.pacer ?? newPrimaryRecoveryPacer();
   const doneChats = input.doneChats ?? new Set<string>();
   const cliId = getBot(larkAppId).config.cliId;
-  const passthrough = resolvePassthroughCommands(larkAppId, cliId, true);
+  // Reserved (static) set, not the served one: this closure answers "was this text
+  // already consumed as a control command, so replaying it would double-execute?".
+  // A CLI-catalog name (`/todo`) is NOT that — the entry either routes it to a
+  // command trigger (a task turn worth replaying) or forwards it as a prompt, so
+  // skipping it would drop the message. Same split as `matchCommandTrigger`.
+  const passthrough = resolveReservedPassthroughCommands(larkAppId, cliId);
   const coldStartPassthrough: ReadonlySet<string> = new Set();
   const pluginCommands = pluginCommandGateway.table(larkAppId);
   const isExecutedSlashCommand = (text: string): boolean => {

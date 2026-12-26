@@ -80,7 +80,9 @@ vi.mock('../src/services/groups-store.js', async (importOriginal) => ({
   listChats: async (app: string) => net.chats.get(app) ?? [],
 }));
 
-import { __testOnly_resetBotRegistry, registerBot } from '../src/bot-registry.js';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { __testOnly_resetBotRegistry, getBot, registerBot } from '../src/bot-registry.js';
 import { config } from '../src/config.js';
 import {
   createLarkEventDispatcherRuntime,
@@ -1385,6 +1387,38 @@ describe('补收消息的判定口径', () => {
     ]);
     await reconnect(bot, T0 + 7 * HOUR);
     expect(turnIds(bot)).toEqual(['om_gap_cmd_path']);
+  });
+
+  // 补跑判定问的是「入口是不是已经把它当控制命令消费掉、重放会二次执行」。CLI
+  // 自报的原生命令不是这一类：它要么命中免@ trigger（一条该补的任务），要么被当正文
+  // 转发给模型。按服务集判会把这些消息静默丢掉。
+  it('CLI 原生命令名（可能命中免@ trigger）照常补跑', async () => {
+    const native = await import('../src/adapters/cli/native-commands.js');
+    const cacheDir = mkdtempSync(join(tmpdir(), 'botmux-gap-native-'));
+    native.__testOnly_configureNativeCommandCache(cacheDir);
+    native.__testOnly_configureNativeProbe('oh-my-pi', {
+      probe: async () => ({ commands: [{ name: 'todo' }] }),
+    });
+    try {
+      await native.refreshNativeCommandCatalog('oh-my-pi', {});
+      const bot = newBot();
+      getBot(bot.appId).config.cliId = 'oh-my-pi';
+      const chatId = 'oc_gap_native_trigger';
+      net.chats.set(bot.appId, [{ chatId }]);
+      await online(bot);
+      disconnect(bot, T0 + 30_000);
+      net.history.set(chatId, [
+        row({ id: 'om_gap_native_trigger', chatId, at: T0 + HOUR, mentions: [bot.openId], text: '/todo 整理今天的清单' }),
+        // 静态保留集里的仍然不补跑。
+        row({ id: 'om_gap_native_static', chatId, at: T0 + HOUR + 1, mentions: [bot.openId], text: '/compact' }),
+      ]);
+      await reconnect(bot, T0 + 7 * HOUR);
+      expect(turnIds(bot)).toEqual(['om_gap_native_trigger']);
+    } finally {
+      native.__testOnly_configureNativeProbe('oh-my-pi', undefined);
+      native.__testOnly_configureNativeCommandCache(undefined);
+      rmSync(cacheDir, { recursive: true, force: true });
+    }
   });
 
   it('句首路径和未知斜杠正文交给原入口，daemon 与 CLI 透传命令仍不补跑', async () => {
