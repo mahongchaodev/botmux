@@ -9589,20 +9589,17 @@ export async function handleCommand(
         const passthroughCommands = [...resolvePassthroughCommands(helpAppId, helpCliIdForPassthrough, true, helpTransport)];
         // The CLI-native catalog can be 100+ names; listing them all turns
         // `/help` into a wall. They keep their own surface (`/list-slash-command`).
-        const helpNativeCliId = helpCliIdForPassthrough ?? (helpAppId
-          ? (() => { try { return getBot(helpAppId).config.cliId; } catch { return undefined; } })()
-          : undefined);
-        // Names any non-catalog source already contributes stay inline; only the
-        // catalog's own additions fold behind the pointer. The CLI here resolves
-        // exactly like `resolvePassthroughCommands` (frozen session CLI, else the
-        // bot's configured one), so the two sets can never diverge.
-        const helpPassthroughCliId = (() => {
+        // Same resolution as `resolvePassthroughCommands` (frozen session CLI,
+        // else the bot's configured one), so display and routing cannot diverge.
+        const helpEffectiveCliId = (() => {
           if (helpCliIdForPassthrough) return helpCliIdForPassthrough;
           try { return helpAppId ? getBot(helpAppId).config.cliId : undefined; } catch { return undefined; }
         })();
+        // Names any non-catalog source already contributes stay inline; only the
+        // catalog's own additions fold behind the pointer.
         const helpContributedElsewhere = new Set<string>([
           ...PASSTHROUGH_COMMANDS,
-          ...resolveAdapterDefaultPassthroughCommands(helpAppId, helpPassthroughCliId, helpTransport),
+          ...resolveAdapterDefaultPassthroughCommands(helpAppId, helpEffectiveCliId, helpTransport),
           ...(botCfg?.customPassthroughCommands ?? [])
             .map(normalizePassthroughCommand)
             .filter((c): c is string => !!c),
@@ -9610,7 +9607,7 @@ export async function handleCommand(
         const { listed: listedPassthrough, native: helpNative } = splitHelpPassthroughCommands(
           passthroughCommands,
           nativePassthroughEnabled(helpAppId)
-            ? nativePassthroughCommands(helpNativeCliId, nativeCatalogHints(helpNativeCliId, helpAppId))
+            ? nativePassthroughCommands(helpEffectiveCliId, nativeCatalogHints(helpEffectiveCliId, helpAppId))
             : [],
           helpContributedElsewhere,
         );

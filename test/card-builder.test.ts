@@ -832,7 +832,7 @@ describe('buildSlashListCard', () => {
     // must not blow the card size limit.
     expect(markdown).toContain('`/cmd119`');
     expect(markdown).not.toContain('`/cmd120`');
-    expect(markdown).toContain('10');
+    expect(markdown).toContain('… 10 more not shown');
   });
 
   it('escapes the CLI-reported version so it cannot spoof a mention', () => {

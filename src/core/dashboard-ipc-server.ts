@@ -17704,7 +17704,7 @@ botConfigPutRoute<{ customPassthroughCommands?: unknown }>('/api/bot-custom-pass
 
 // Per-bot 禁用透传 slash 命令 disabledPassthroughCommands。Body `{ disabledPassthroughCommands: string }`
 // （原始文本，逗号/换行或“空格+/”分隔，名字内空格归一为连字符；空白＝清除→恢复默认）。
-// 与 customPassthroughCommands 共用同一套 SLASH_COMMAND_SHAPE 归一化规则；同名时禁用优先。
+// 与 customPassthroughCommands 共用命令名形状规则，另外接受尾随 `*` 通配（`/skill:*`）；同名时禁用优先。
 botConfigPutRoute<{ disabledPassthroughCommands?: unknown }>('/api/bot-disabled-passthrough', 'disabledPassthroughCommands', {
   normalize: (body, spec) => optionalTextField(spec, body.disabledPassthroughCommands),
   respond: value => ({ ok: true, disabledPassthroughCommands: ((value as string[] | null) ?? []).join(' ') }),

@@ -502,13 +502,13 @@ export function getCliDisplayName(cliId: CliId): string {
   return CLI_DISPLAY_NAMES[cliId] ?? cliId;
 }
 
+/** Largest timestamp `Date` can represent; anything above makes `toISOString` throw. */
+const MAX_DATE_MS = 8.64e15;
+
 /** Escape Lark markdown special characters in user-controlled strings.
  *  `<`/`>` are escaped too so an attacker-controlled name (e.g. a foreign
  *  bot's app name surfaced in the grant card) cannot inject a literal
  *  `<at id=…></at>` tag and spoof a mention in a `lark_md` body. */
-/** Largest timestamp `Date` can represent; anything above makes `toISOString` throw. */
-const MAX_DATE_MS = 8.64e15;
-
 function escapeMd(s: string): string {
   return s.replace(/[*_~`\[\]\\<>]/g, c => `\\${c}`);
 }

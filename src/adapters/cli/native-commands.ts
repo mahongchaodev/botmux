@@ -31,6 +31,8 @@ import { probeOmpNativeCommands, type NativeSlashCommandSpec } from './omp-nativ
 import { nativeCommandFallback } from './native-command-tables.js';
 
 const CACHE_SCHEMA = 2;
+/** Longest self-reported version kept from a cache file (rendered into the card). */
+const MAX_NATIVE_VERSION_LENGTH = 64;
 /** Largest timestamp `Date` can represent; anything above makes `toISOString` throw. */
 const MAX_DATE_MS = 8.64e15;
 const NATIVE_CATALOG_TTL_MS = 12 * 60 * 60_000;
@@ -222,17 +224,23 @@ function readCachedCatalog(
       // Bound the length like the parser does: a hostile/hand-edited entry must
       // not bloat the routing set or push the card past Feishu's size limit.
       if (name.length > MAX_SLASH_COMMAND_LENGTH || !SLASH_COMMAND_SHAPE.test(`/${name}`)) return [];
+      // Same slices as `parseNativeCommandCatalog`: a hand-edited file must not
+      // smuggle in a payload the parser would have trimmed.
       return [{
         name,
-        ...(typeof record?.description === 'string' ? { description: record.description } : {}),
-        ...(typeof record?.inputHint === 'string' ? { inputHint: record.inputHint } : {}),
+        ...(typeof record?.description === 'string' ? { description: record.description.slice(0, 200) } : {}),
+        ...(typeof record?.inputHint === 'string' ? { inputHint: record.inputHint.slice(0, 120) } : {}),
       }];
     });
     if (commands.length === 0) return undefined;
     return {
       cliId,
       source: raw.source === 'probe' ? 'probe' : 'fallback',
-      ...(typeof raw.version === 'string' ? { version: raw.version } : {}),
+      // Rendered into the card, so bound it here too (a hand-edited file can
+      // carry an arbitrarily long string).
+      ...(typeof raw.version === 'string' && raw.version.length <= MAX_NATIVE_VERSION_LENGTH
+        ? { version: raw.version }
+        : {}),
       ...(storedHint ? { binHint: storedHint } : {}),
       // Only a timestamp `Date` can render: a hand-edited cache otherwise
       // crashes the card builder on every render, refreshes included.
