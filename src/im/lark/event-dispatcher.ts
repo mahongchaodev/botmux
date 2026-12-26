@@ -50,7 +50,7 @@ import { upsertBotInfoEntries } from '../../services/bots-info-store.js';
 import { BoundedMap } from '../../utils/bounded-map.js';
 import { serializeByAnchor } from '../../utils/anchor-serializer.js';
 import { expandHomePath } from '../../utils/working-dir.js';
-import { parseSlashCommandInvocation, resolvePassthroughCommands } from '../../core/command-handler.js';
+import { parseSlashCommandInvocation, resolvePassthroughCommands, resolveReservedPassthroughCommands } from '../../core/command-handler.js';
 import { classifySlash } from '../../core/command-router.js';
 import { commandSpec, isBuiltinMentionlessInvocation, isBuiltinSlashCommandName, DAEMON_COMMANDS } from '../../core/command-schema.js';
 import { pluginCommandGateway } from '../../core/plugins/commands/runtime.js';
@@ -9816,7 +9816,9 @@ export function createLarkEventDispatcherRuntime(
         const commandTriggerCandidate = !crossChatFollowUp && isAllowed
           && (boundAlias || routingSource === 'regular-group-chat' || routingSource === 'regular-group-thread')
           && triggerToken
-          ? matchCommandTrigger(larkAppId, chatId, triggerToken, resolvePassthroughCommands(larkAppId))
+          // Reserved (static) set: a probed CLI name must not silently kill an
+          // existing no-@ trigger on a CLI upgrade.
+          ? matchCommandTrigger(larkAppId, chatId, triggerToken, resolveReservedPassthroughCommands(larkAppId))
           : undefined;
         const commandTriggerEntry = commandTriggerCandidate && !(await commandYieldsToMention())
           ? commandTriggerCandidate

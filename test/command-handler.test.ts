@@ -2974,6 +2974,33 @@ describe('PASSTHROUGH_COMMANDS set', () => {
     }
   });
 
+  it('does not probe on --refresh when the bot turned the catalog off', async () => {
+    const previous = vi.mocked(getBot).getMockImplementation()!;
+    const cacheDir = mkdtempSync(join(tmpdir(), 'botmux-slashlist-off-'));
+    const native = await import('../src/adapters/cli/native-commands.js');
+    native.__testOnly_configureNativeCommandCache(cacheDir);
+    const probe = vi.fn(async () => ({ commands: [{ name: 'share' }] }));
+    native.__testOnly_configureNativeProbe('oh-my-pi', { probe });
+    try {
+      const bot = defaultGetBot('app-1');
+      bot.config.cliId = 'oh-my-pi';
+      bot.config.nativePassthroughCommands = false;
+      vi.mocked(getBot).mockReturnValue(bot);
+
+      const deps = makeDeps(makeDaemonSession({ session: makeSession({ cliId: 'oh-my-pi' }) }));
+      await handleCommand('/list-slash-command', ROOT_ID, makeLarkMessage('/list-slash-command --refresh'), deps, LARK_APP_ID);
+
+      expect(probe).not.toHaveBeenCalled();
+      const params = JSON.parse((deps.sessionReply as ReturnType<typeof vi.fn>).mock.calls[0][1] as string) as { native?: unknown };
+      expect(params.native).toBeUndefined();
+    } finally {
+      native.__testOnly_configureNativeProbe('oh-my-pi', undefined);
+      native.__testOnly_configureNativeCommandCache(undefined);
+      rmSync(cacheDir, { recursive: true, force: true });
+      vi.mocked(getBot).mockImplementation(previous);
+    }
+  });
+
   it('passes the probed native catalog to the card and re-probes it on --refresh', async () => {
     const previous = vi.mocked(getBot).getMockImplementation()!;
     const cacheDir = mkdtempSync(join(tmpdir(), 'botmux-slashlist-native-'));

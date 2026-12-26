@@ -43396,6 +43396,7 @@ export async function startDaemon(botIndex?: number): Promise<void> {
       ...(bot.config.cliPathOverride ? { cliPathOverride: bot.config.cliPathOverride } : {}),
       ...(bot.config.env ? { env: bot.config.env } : {}),
       ...(scope ? { scope } : {}),
+      ...(bot.config.nativePassthroughCommands === false ? { nativePassthroughCommands: false } : {}),
     };
   })).then(() => {
     try { warnPluginCommandsShadowedByPassthrough(cfg.larkAppId); } catch { /* audit only */ }

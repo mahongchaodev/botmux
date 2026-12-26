@@ -231,6 +231,18 @@ describe('native command catalog cache', () => {
     await expect(refreshNativeCommandCatalog('claude-code')).resolves.toBeUndefined();
   });
 
+  it('warm skips a bot that turned the catalog off', async () => {
+    const stub = stubProbe({ commands: [{ name: 'share' }] });
+    __testOnly_configureNativeProbe('oh-my-pi', stub.probe);
+    await warmNativeCommandCatalogs([
+      // Distinct slots, so a leaked probe cannot hide behind the slot dedupe.
+      { cliId: 'oh-my-pi', nativePassthroughCommands: false, scope: nativeCatalogScope(['A']) },
+      { cliId: 'oh-my-pi', scope: nativeCatalogScope(['B']) },
+    ]);
+    // Only the enabled bot's slot was probed.
+    expect(stub.calls).toHaveLength(1);
+  });
+
   it('warming skips CLIs without a probe and does not throw', () => {
     expect(() => warmNativeCommandCatalogs([
       { cliId: 'claude-code' },
@@ -562,6 +574,25 @@ describe('resolvePassthroughCommands × native catalog', () => {
     const effective = resolvePassthroughCommands(undefined, 'claude-code');
     expect(effective.has('/share')).toBe(false);
     expect(effective.has('/compact')).toBe(true);
+  });
+});
+
+describe('reserved-name set (no-@ command triggers)', () => {
+  it('excludes the probed catalog so an existing trigger is not killed by a CLI upgrade', async () => {
+    // Routed set serves `/todo`; the trigger-conflict check must keep judging the
+    // configured set only — the catalog is dynamic.
+    writeCatalog('oh-my-pi', {
+      source: 'probe', probedAt: Date.now(), commands: [{ name: 'todo' }, { name: 'commit' }],
+    });
+    getBotMock.mockReturnValue({ config: { cliId: 'oh-my-pi', customPassthroughCommands: ['/goal'] } });
+    const { resolveReservedPassthroughCommands } = await import('../src/core/command-handler.js');
+    const reserved = resolveReservedPassthroughCommands('app-x');
+    expect(resolvePassthroughCommands('app-x').has('/todo')).toBe(true);
+    expect(reserved.has('/todo')).toBe(false);
+    expect(reserved.has('/commit')).toBe(false);
+    // Configured names are still reserved.
+    expect(reserved.has('/goal')).toBe(true);
+    expect(reserved.has('/compact')).toBe(true);
   });
 });
 

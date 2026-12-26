@@ -427,12 +427,16 @@ export async function warmNativeCommandCatalogs(
     env?: NodeJS.ProcessEnv;
     /** See {@link nativeCatalogScope}: same slot identity as the read path. */
     scope?: string;
+    /** Bot's `nativePassthroughCommands` switch: off ⇒ no probe at startup
+     *  either (the served set would discard the result anyway). */
+    nativePassthroughCommands?: boolean;
   }[],
 ): Promise<void> {
   const seen = new Set<string>();
   const pending: Promise<unknown>[] = [];
   for (const bot of bots) {
     const cliId = bot.cliId;
+    if (bot.nativePassthroughCommands === false) continue;
     if (!cliId || !probeFor(cliId)) continue;
     const hints: NativeCatalogProbeHints = {
       ...(bot.cliPathOverride ? { bin: bot.cliPathOverride } : {}),

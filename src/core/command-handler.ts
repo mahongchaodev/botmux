@@ -499,7 +499,32 @@ export function splitHelpPassthroughCommands(
   return { listed: passthrough.filter(c => !nativeOnly.has(c)), native };
 }
 
-export function resolvePassthroughCommands(larkAppId?: string, cliIdOverride?: string, includeCustom = true, transport?: 'terminal' | 'acp'): Set<string> {
+/**
+ * Names a no-@ command trigger must not shadow: the passthrough set the bot
+ * *configured* (fixed allowlist + adapter defaults + custom), WITHOUT the
+ * probed CLI catalog.
+ *
+ * The catalog is dynamic — it follows the CLI version and each bot's env — so
+ * reserving its names would silently disable an existing trigger on a CLI
+ * upgrade and make `PUT /api/command-triggers` reject a config the user cannot
+ * fix without editing it. Routing still serves the catalog; only the
+ * "reserved" judgement (trigger conflicts) stays static.
+ */
+export function resolveReservedPassthroughCommands(
+  larkAppId?: string,
+  cliIdOverride?: string,
+  transport?: 'terminal' | 'acp',
+): Set<string> {
+  return resolvePassthroughCommands(larkAppId, cliIdOverride, true, transport, false);
+}
+
+export function resolvePassthroughCommands(
+  larkAppId?: string,
+  cliIdOverride?: string,
+  includeCustom = true,
+  transport?: 'terminal' | 'acp',
+  includeNative = true,
+): Set<string> {
   const effective = new Set(PASSTHROUGH_COMMANDS);
   if (!larkAppId && !cliIdOverride) return effective;
   // Resolve the EFFECTIVE CLI once and thread it through every layer below
@@ -557,7 +582,7 @@ export function resolvePassthroughCommands(larkAppId?: string, cliIdOverride?: s
   // served" (the Dashboard's defaults row renders one chip per entry — 56..131
   // native names would bury it; the native set has its own `/list-slash-command`
   // section). Callers that judge the served set pass `true`.
-  if (includeCustom && nativePassthroughEnabled(larkAppId)) {
+  if (includeNative && includeCustom && nativePassthroughEnabled(larkAppId)) {
     for (const c of nativePassthroughCommands(effectiveCliId, nativeCatalogHints(effectiveCliId, larkAppId))) effective.add(c);
   }
   for (const c of resolveAdapterExcludedPassthroughCommands(larkAppId, effectiveCliId, transport)) {
@@ -9543,12 +9568,14 @@ export async function handleCommand(
         // resolvePassthroughCommands 一致（剔除 adapter 排除项与 bot 禁用项）。
         const nativeRefresh = /(?:^|\s)--refresh(?:\s|$)/.test(message.content ?? '');
         const nativeHints = nativeCatalogHints(effectiveCliId, larkAppId ?? ds?.larkAppId);
-        if (!noPassthrough && nativeRefresh) {
+        // One flag for both halves: a bot that turned the catalog off must not
+        // spawn `omp acp` from `--refresh` (its result is discarded anyway).
+        const nativeAllowed = !noPassthrough && nativePassthroughEnabled(larkAppId ?? ds?.larkAppId);
+        if (nativeAllowed && nativeRefresh) {
           // Refresh the exact slot the card below reads: same hints, so a
           // frozen-on-another-CLI session cannot refresh a slot nobody displays.
           await refreshNativeCommandCatalog(effectiveCliId, nativeHints ?? {});
         }
-        const nativeAllowed = !noPassthrough && nativePassthroughEnabled(larkAppId ?? ds?.larkAppId);
         const nativeNames = nativeAllowed
           ? nativePassthroughCommands(effectiveCliId, nativeHints).filter(c => !adapterExcluded.has(c) && !isPassthroughDenied(botDisabled, c))
           : [];

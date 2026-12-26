@@ -240,7 +240,9 @@ export function normalizePassthroughCommand(cmd: unknown): string | null {
  *  {@link normalizePassthroughCommand} plus one wildcard form — `/skill:*`
  *  disables every `/skill:<name>` (the probed catalog carries dozens of them,
  *  and listing each by hand does not survive a CLI upgrade). Only a trailing
- *  `*` is a wildcard; `*` anywhere else stays an invalid name. */
+ *  `*` is a wildcard; `*` anywhere else stays an invalid name. Whitespace inside
+ *  a wildcard entry is dropped rather than joined with `-` (`/skill: *` must mean
+ *  the whole family), so a spaced wildcard name is spelled without the space. */
 export function normalizeDisabledPassthroughCommand(cmd: unknown): string | null {
   if (typeof cmd !== 'string') return null;
   const trimmed = cmd.trim().toLowerCase();

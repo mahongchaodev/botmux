@@ -666,7 +666,7 @@ import { MESSAGE_LISTENER_CREATOR_HEADER, resolveMessageListenerCreator, retarge
   type MessageListenerExecution } from '../services/message-listener-identity.js';
 import { getCommandTriggerConfig, setCommandTriggerChatEnabled, updateCommandTriggerConfig } from '../services/command-trigger-store.js';
 import { reservedCommandKind } from '../services/command-trigger.js';
-import { resolvePassthroughCommands } from './command-handler.js';
+import { resolvePassthroughCommands, resolveReservedPassthroughCommands } from './command-handler.js';
 import { normalizeTriggerCommand } from '../services/command-trigger-normalize.js';
 import {
   MAX_MESSAGE_LISTENER_PROMPT_BYTES,
@@ -14874,7 +14874,9 @@ ipcRoute('PUT', '/api/command-triggers', requireBoundBot(async (req, res) => {
   if (!body || typeof body !== 'object' || Array.isArray(body)) {
     return jsonRes(res, 400, { ok: false, error: 'invalid_body' });
   }
-  const result = await updateCommandTriggerConfig(cachedLarkAppId, body, resolvePassthroughCommands(cachedLarkAppId));
+  // Reserved (static) set: the probed catalog must not reject a config the user
+  // cannot fix, nor invalidate an existing trigger on a CLI upgrade.
+  const result = await updateCommandTriggerConfig(cachedLarkAppId, body, resolveReservedPassthroughCommands(cachedLarkAppId));
   if (!result.ok) {
     const status = result.reason === 'bot_not_registered' || result.reason === 'bot_not_in_config' ? 500 : 400;
     return jsonRes(res, status, { ok: false, error: result.reason, detail: result.detail });
@@ -14898,7 +14900,7 @@ ipcRoute('PUT', '/api/command-triggers/chats/:chatId', requireBoundBot(async (re
 // 输入即校验：前端每敲一条命令问一次，拿到「这是 botmux 的哪类命令」再决定标红。
 ipcRoute('GET', '/api/command-triggers/conflicts', requireBoundBot(async (req, res) => {
   const raw = new URL(req.url ?? '/', 'http://localhost').searchParams.get('cmds') ?? '';
-  const passthrough = resolvePassthroughCommands(cachedLarkAppId);
+  const passthrough = resolveReservedPassthroughCommands(cachedLarkAppId);
   const results = raw.split(',').map(s => s.trim()).filter(Boolean).map((item) => {
     const cmd = normalizeTriggerCommand(item);
     if (!cmd) return { input: item, valid: false as const, kind: null };
@@ -17425,7 +17427,7 @@ ipcRoute('PUT', '/api/feishu-mention-agent', requireBoundBot(async (req, res) =>
     aliases = parseAgentAliases(body.aliases);
     for (const { alias, agentId } of aliases ?? []) {
       const cmd = '/agent_' + alias;
-      if (reservedCommandKind(cmd, resolvePassthroughCommands(cachedLarkAppId))
+      if (reservedCommandKind(cmd, resolveReservedPassthroughCommands(cachedLarkAppId))
         || bot.config.commandTriggers?.commands.some(item => item.cmd === cmd && item.prompt)) throw new Error('Command already in use: ' + cmd);
       if (!bot.config.agentAliases?.some(old => old.agentId === agentId)) {
         assertEntryAgentBackend(bot.config, resolveEntryAgent({ kind: 'template', agentId }).cliId);
