@@ -23,8 +23,12 @@ omp acp ──initialize──▶ agentInfo.version
 ```
 
 - 探测：`src/adapters/cli/omp-native-commands.ts` —— 起一个短命 `omp acp`
-  子进程（`--session-dir <tmp>`，临时目录），读到命令表立即 `SIGKILL` 并清理；
-  默认 30s 超时，无模型请求、不落 session 文件。`parseNativeCommandCatalog` 是纯函数。
+  子进程（`--session-dir <tmp>`，临时目录），`initialize` 应答后再 `session/new`
+  （一次一个往返），读到命令表立即 `SIGKILL` 并清理；默认 30s 超时，无模型请求、
+  不落 session 文件。`parseNativeCommandCatalog` 是纯函数。两条硬约束（都是"别把
+  daemon 弄挂"）：二进制用 `resolveCommandAsync` 解析（同步版是 login shell
+  `spawnSync`，会把入站消息路径冻住），子进程 stdin 必须挂 `error` 监听（CLI 先退出
+  → EPIPE → uncaughtException → daemon 致命退出 + 重启循环），失败一律降级到兜底表。
 - 缓存：`src/adapters/cli/native-commands.ts` —— `<dataDir>/native-commands/<slot>.json`
   （`resolveBotmuxDataDir()`，`0600`，schema+cliId 校验，旧 schema/坏文件按未命中处理），
   内存 Map 兜热路径。
