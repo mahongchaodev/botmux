@@ -284,6 +284,11 @@ export function readNativeCommandCatalog(
     return cached;
   }
   const names = nativeCommandFallback(cliId);
+  // Only a probe writes a cache file, and only a bundled table can serve a
+  // miss: a CLI with neither (every CLI except oh-my-pi today) can never have an
+  // entry, so the per-message path must not repeat a failing `readFileSync` plus
+  // the data-dir breadcrumb lookup for every inbound message.
+  if (!probeFor(cliId) && (!names || names.length === 0)) return undefined;
   const loaded: NativeCommandCatalog | undefined = readCachedCatalog(cliId, binHint, key)
     ?? (names && names.length > 0
       ? {
