@@ -279,6 +279,21 @@ describe('probe wiring: hints, single-flight, background refresh', () => {
     expect(readNativeCommandCatalog('oh-my-pi')?.source).toBe('fallback');
   });
 
+  it('/help keeps source-contributed names visible while pointing at the catalog', async () => {
+    // `/model` and `/compact` are both allowlisted and in the native catalog; a
+    // custom name the catalog also lists stays inline too. Only catalog-only
+    // names move behind the pointer.
+    getBotMock.mockReturnValue({ config: { cliId: 'oh-my-pi' } });
+    const { splitHelpPassthroughCommands } = await import('../src/core/command-handler.js');
+    const { listed, native } = splitHelpPassthroughCommands(
+      ['/model', '/compact', '/my-custom', '/skill:lark-cli'],
+      ['/model', '/compact', '/my-custom', '/skill:lark-cli', '/skill:not-enabled'],
+      ['/model', '/compact', '/my-custom'],
+    );
+    expect(listed).toEqual(['/model', '/compact', '/my-custom']);
+    expect(native).toEqual(['/model', '/compact', '/my-custom', '/skill:lark-cli']);
+  });
+
   it('never applies the bot override to a session frozen on another CLI', async () => {
     // Bot config: codex + a codex binary override. A session frozen on
     // `oh-my-pi` must probe the real `omp`, never spawn /opt/codex with ACP

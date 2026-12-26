@@ -477,6 +477,28 @@ function nativeCatalogHints(cliId: string | undefined, larkAppId: string | undef
   }
 }
 
+/**
+ * `/help` split between the passthrough names it prints inline and the ones it
+ * folds behind the native-catalog pointer.
+ *
+ * `passthrough` is the effective set (adapter exclusions + bot deny already
+ * applied), so intersecting with it keeps the tally equal to ④ in the card.
+ * Only names the *catalog alone* contributes move behind the pointer: the
+ * catalog re-lists builtin/adapter/custom names too (`/model`, `/compact`,
+ * `/mcp` …), and those must stay inline — they are what people open `/help` for.
+ */
+export function splitHelpPassthroughCommands(
+  passthrough: readonly string[],
+  nativeNames: readonly string[],
+  contributedElsewhere: Iterable<string>,
+): { listed: string[]; native: string[] } {
+  const effective = new Set(passthrough);
+  const native = nativeNames.filter(c => effective.has(c));
+  const elsewhere = new Set(contributedElsewhere);
+  const nativeOnly = new Set(native.filter(c => !elsewhere.has(c)));
+  return { listed: passthrough.filter(c => !nativeOnly.has(c)), native };
+}
+
 export function resolvePassthroughCommands(larkAppId?: string, cliIdOverride?: string, includeCustom = true, transport?: 'terminal' | 'acp'): Set<string> {
   const effective = new Set(PASSTHROUGH_COMMANDS);
   if (!larkAppId && !cliIdOverride) return effective;
@@ -9570,17 +9592,24 @@ export async function handleCommand(
         const helpNativeCliId = helpCliIdForPassthrough ?? (helpAppId
           ? (() => { try { return getBot(helpAppId).config.cliId; } catch { return undefined; } })()
           : undefined);
-        // Count only native names that actually survived adapter exclusions and
-        // the bot's deny list: `passthroughCommands` already has both applied,
-        // so intersecting keeps `/help`'s tally equal to ④ in the card.
-        const passthroughSet = new Set(passthroughCommands);
-        const helpNative = new Set(
+        // Names any non-catalog source already contributes stay inline; only the
+        // catalog's own additions fold behind the pointer.
+        const helpContributedElsewhere = new Set<string>([
+          ...PASSTHROUGH_COMMANDS,
+          ...(helpCliIdForPassthrough
+            ? resolveAdapterDefaultPassthroughCommands(helpAppId, helpCliIdForPassthrough, helpTransport)
+            : []),
+          ...(botCfg?.customPassthroughCommands ?? [])
+            .map(normalizePassthroughCommand)
+            .filter((c): c is string => !!c),
+        ]);
+        const { listed: listedPassthrough, native: helpNative } = splitHelpPassthroughCommands(
+          passthroughCommands,
           nativePassthroughEnabled(helpAppId)
             ? nativePassthroughCommands(helpNativeCliId, nativeCatalogHints(helpNativeCliId, helpAppId))
-              .filter(c => passthroughSet.has(c))
             : [],
+          helpContributedElsewhere,
         );
-        const listedPassthrough = passthroughCommands.filter(c => !helpNative.has(c));
         const delegatedCommands = sessionDelegatedSlashCommands(botCfg, ds, config.daemon.backendType);
         const helpCliId = ds?.session.cliLaunchSnapshot?.cliId ?? ds?.session.cliId ?? botCfg?.cliId ?? '';
         const help = [
@@ -9634,7 +9663,7 @@ export async function handleCommand(
           // 展示当前 bot 实际生效的透传集合：固定白名单 + adapter 默认 + 有效自定义项。
           // 原生命令目录名单独指路，避免几十上百条把帮助刷屏。
           listedPassthrough.join(' '),
-          ...(helpNative.size > 0 ? [t('help.passthrough_native_more', { n: String(helpNative.size) }, loc)] : []),
+          ...(helpNative.length > 0 ? [t('help.passthrough_native_more', { n: String(helpNative.length) }, loc)] : []),
           '',
           t('help.heading_schedule', undefined, loc),
           t('help.schedule_create', undefined, loc),
