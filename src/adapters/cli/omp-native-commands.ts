@@ -10,15 +10,20 @@
  * TUI `/help` panel is screen text, and a bundled table drifts with every
  * `omp update`.
  *
- * Cost is one short-lived process (~1–2 s, no model request, no session file);
- * callers cache per binary version and only re-probe on staleness.
+ * Cost is one short-lived process (a few seconds on a cold shell: login-shell
+ * resolution + CLI startup; no model request, no session file). Callers cache
+ * per CLI+binary+env slot and only re-probe on staleness.
+ *
+ * Never blocks the event loop: the binary is resolved asynchronously and the
+ * handshake is one round-trip at a time. A CLI that dies before answering
+ * degrades to the bundled table — it must never surface as an uncaught error.
  */
 import { spawn, type ChildProcess } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { resolveCommand } from './registry.js';
+import { resolveCommandAsync } from './registry.js';
 
 export interface NativeSlashCommandSpec {
   /** Name WITHOUT the leading `/` (e.g. `compact`, `skill:lark-cli`). */
@@ -88,7 +93,14 @@ export async function probeOmpNativeCommands(
   // spawned through the adapter, which resolves the CLI in a login shell
   // (`createOhMyPiAdapter`). Resolve the same way, or the probe fails on hosts
   // where the CLI works and silently degrades to the static table.
-  const bin = resolveCommand(options.bin?.trim() || 'omp');
+  //
+  // Asynchronously: this probe is reached from the inbound-message path
+  // (`readNativeCommandCatalog` → `scheduleRefresh`), and the synchronous
+  // resolve is a login/interactive shell probe — it would freeze the daemon's
+  // event loop (every chat) for as long as those shells take.
+  const { resolved: bin } = await resolveCommandAsync(options.bin?.trim() || 'omp', {
+    ...(options.env ? { env: { ...process.env, ...options.env } } : {}),
+  });
   // Everything resource-holding stays inside the try: a synchronous `spawn`
   // throw (invalid byte in the override) must not leak the probe directory.
   let probeDir: string | undefined;
@@ -104,6 +116,12 @@ export async function probeOmpNativeCommands(
     let timedOut = false;
     let spawnError: Error | undefined;
     proc.on('error', err => { spawnError = err; });
+    // The CLI can exit before consuming the handshake (renamed/removed `acp`
+    // subcommand after an update, broken config): the buffered write then fails
+    // with EPIPE on the stdin socket. Without a listener Node turns that into an
+    // uncaughtException and the daemon's fatal guard exits the process, so a
+    // broken CLI would restart-loop. The failure is reported via exit/EOF below.
+    proc.stdin?.on('error', () => undefined);
     // Killing the child on timeout ends its stdout, which ends the async
     // iteration below — no racing promise needed.
     timer = setTimeout(() => {
@@ -113,15 +131,25 @@ export async function probeOmpNativeCommands(
     const write = (message: unknown) => {
       try { proc.stdin?.write(`${JSON.stringify(message)}\n`); } catch { /* stdin closed */ }
     };
-    write({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: 1, clientCapabilities: {} } });
-    write({ jsonrpc: '2.0', id: 2, method: 'session/new', params: { cwd: probeDir, mcpServers: [] } });
     let version: string | undefined;
     let commands: NativeSlashCommandSpec[] = [];
+    let sessionRequested = false;
+    const startSession = () => {
+      if (sessionRequested) return;
+      sessionRequested = true;
+      write({ jsonrpc: '2.0', id: 2, method: 'session/new', params: { cwd: probeDir, mcpServers: [] } });
+    };
+    write({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: 1, clientCapabilities: {} } });
     if (proc.stdout) {
       for await (const message of readJsonLines(proc.stdout)) {
-        if (message.id === 1) {
+        // One round-trip at a time, like every other ACP client in this repo:
+        // `session/new` only goes out once `initialize` has been answered.
+        if (!sessionRequested) {
+          if (message.id !== 1) continue;
           const agentInfo = asRecord(asRecord(message.result)?.agentInfo);
           if (typeof agentInfo?.version === 'string') version = agentInfo.version;
+          startSession();
+          continue;
         }
         const update = asRecord(asRecord(message.params)?.update);
         if (update?.sessionUpdate !== 'available_commands_update') continue;
