@@ -50,9 +50,10 @@ omp acp ──initialize──▶ agentInfo.version
   空话题里单发 `/share` 不会凭空拉起会话。
 - 触发时机：daemon 启动 `warmNativeCommandCatalogs(getAllBots())` 后台预热（不 await，
   落定后再跑插件遮蔽审计）；`/list-slash-command --refresh` 现场重探。
-- 探测的二进制/env：与 adapter 一致地经 `resolveCommand(cliPathOverride ?? 'omp')` 解析
-  （pm2/systemd 的 daemon PATH 常常找不到 CLI，而会话是登录 shell 解析的），bot 的 `env`
-  一并注入（决定 profile 与 `skill:*` 可见性）。提示只作用于**本 bot 自己的 CLI**
+- 探测的二进制/env：与 adapter 同一口径（登录/交互 shell 查找，pm2/systemd 的 daemon
+  PATH 常常找不到 CLI），但用 `resolveCommandAsync(cliPathOverride ?? 'omp')` **异步**解析
+  ——同步版会冻住入站消息路径（见上条硬约束）。bot 的 `env` 一并注入（决定 profile 与
+  `skill:*` 可见性）。提示只作用于**本 bot 自己的 CLI**
   （`cliId === bot.config.cliId`）：会话冻在别的 CLI 上时按 `sessionCliPathOverride`
   同一口径丢弃 override，绝不拿 codex 的二进制配着 ACP 参数去探 oh-my-pi。
   缓存**按 CLI + 二进制 + env 哈希分槽**

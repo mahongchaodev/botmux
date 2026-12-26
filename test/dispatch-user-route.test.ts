@@ -161,7 +161,12 @@ function deliverPassthrough(h: ReturnType<typeof harness>, messageId: string, tu
     isSessionTransferring: () => false, sessionStore: { updateSession: () => {} },
     getBot: () => ({ config: {} }),
     buildTurnParticipants: () => ({ participants: [{ openId: 'ou_alice', isBot: false }], incomplete: false }),
-    beginReplyTargetTurn, isLocalCliCommand: () => false,
+    beginReplyTargetTurn,
+    // The delivery path classifies local CLI commands per CLI and asks whether
+    // the payload only exists in the CLI's TUI (output-only notice); both are
+    // neutral here — their own behavior is covered in the native-catalog tests.
+    isLocalCliCommandFor: () => false,
+    isOutputOnlyCliCommandFor: () => false,
     invalidateIdleAutoCompactRetryForTurn: () => ({ changed: false }),
     sendWorkerSessionInput: () => true, trustedSessionController: () => undefined,
     mojoLivePatchForSession: () => undefined, beginNewTurn: () => {}, markPassthroughActivity: () => {},
