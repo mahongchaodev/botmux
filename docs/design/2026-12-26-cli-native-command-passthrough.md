@@ -80,7 +80,9 @@ omp acp ──initialize──▶ agentInfo.version
 
 ## 4. 配置与可见性
 
-- `bots.json` / Dashboard / `/botconfig`：`nativePassthroughCommands: false` 关掉本 bot 的 catalog 合并（默认开）。
+- `bots.json` / `/botconfig`：`nativePassthroughCommands: false` 关掉本 bot 的 catalog 合并（默认开）。
+  Dashboard 不暴露这个开关（默认集芯片只列 `includeCustom: false` 的投影，原生命令另有
+  ④ 段）。
   单条命令仍用 `disabledPassthroughCommands`，支持一个尾部通配（`/skill:*` 关掉整族
   skill 命令；只认尾部 `*`）。口径一致性由同一组 `normalizeDisabledPassthroughCommand`
   （写：`parseDisabledPassthroughCommandsInput` 挂在字段 `parseList` 上，`/botconfig`、

@@ -50,7 +50,7 @@ import {
 import { DEFAULT_OWNER_REMINDER_QUIET_HOURS, normalizeOwnerReminderQuietHours } from '../../core/session-owner-reminder-quiet-hours.js';
 import { DEFAULT_SESSION_OWNER_REMINDER } from '../../core/session-owner-reminder-config.js';
 import type { OncallPresetOptions } from '../../services/oncall-preset-options.js';
-import { normalizeDisabledPassthroughCommand, normalizePassthroughCommand, parseCustomPassthroughInput, parseDisabledPassthroughCommandsInput } from '../../core/passthrough-commands.js';
+import { isPassthroughDenied, normalizeDisabledPassthroughCommand, normalizePassthroughCommand, parseCustomPassthroughInput, parseDisabledPassthroughCommandsInput } from '../../core/passthrough-commands.js';
 import type { OncallGroupBusinessTarget } from '../../services/oncall-group-client.js';
 import type { OncallCustomFormMode, OncallFlowMode, OncallFormDisplay, OncallForwardMode, OncallGroupPolicy, OncallRouteOverrides, OncallRouteRule } from '../../services/oncall-group-policy.js';
 import { FeishuMentionAgentRow } from './entry-agent-field.js';
@@ -15592,10 +15592,9 @@ export function SlashCommandPermissionsSection(props: { supportsNative?:boolean;
   const [disabledError, setDisabledError] = useState('');
   const disabledHelpId = useId();
   const disabledTags = parseDisabledPassthroughCommandsInput(disabledPassthrough);
-  // Wildcard-aware: `/skill:*` in the disabled list strikes through every
-  // `skill:*` chip, exactly like the router denies them.
-  const isDisabledByList = (command: string) =>
-    disabledTags.some(entry => entry.endsWith('*') ? command.startsWith(entry.slice(0, -1)) : entry === command);
+  // Same predicate as the router (exact names + one trailing wildcard): the
+  // dashboard must never grow a second deny rule.
+  const isDisabledByList = (command: string) => isPassthroughDenied(disabledTags, command);
   const [canTalk, setCanTalk] = useState(typeof props.bot.canTalkDaemonCommands === 'string' ? props.bot.canTalkDaemonCommands : '');
   const [bareRename, setBareRename] = useState(props.bot.bareRenamePassthrough === true);
   const [status, setStatus] = useState<StatusMessage>(null);

@@ -529,7 +529,13 @@ export function resolvePassthroughCommands(larkAppId?: string, cliIdOverride?: s
   // becomes reachable from IM without a bot upgrade. Added BEFORE the adapter
   // exclusions so the adapter (or a bot via disabledPassthroughCommands) can
   // still prune a native command that opens a blocking modal.
-  if (nativePassthroughEnabled(larkAppId)) {
+  //
+  // Gated on `includeCustom` for the same reason as customPassthroughCommands:
+  // `includeCustom: false` means "the configuration surface", not "what will be
+  // served" (the Dashboard's defaults row renders one chip per entry — 56..131
+  // native names would bury it; the native set has its own `/list-slash-command`
+  // section). Callers that judge the served set pass `true`.
+  if (includeCustom && nativePassthroughEnabled(larkAppId)) {
     for (const c of nativePassthroughCommands(effectiveCliId, nativeCatalogHints(effectiveCliId, larkAppId))) effective.add(c);
   }
   for (const c of resolveAdapterExcludedPassthroughCommands(larkAppId, effectiveCliId, transport)) {
