@@ -30392,12 +30392,14 @@ function deliverPassthroughToExistingSession(
     // side never sees (`/share`'s link, `/todo`'s list). Say so once instead of
     // leaving the user with a silent "success"; toggles stay silent on purpose.
     if (localCliCommand && isOutputOnlyCliCommandFor(localCliId, cmd)) {
+      // A rejection here would be an unhandled rejection, and the daemon has no
+      // handler for those (the process would exit): a failed notice is noise.
       void sessionReply(
         anchor,
         tr('daemon.passthrough_output_only', { cmd }, localeForBot(larkAppId)),
         'text',
         larkAppId,
-      );
+      ).catch(() => undefined);
     }
     return true;
   }

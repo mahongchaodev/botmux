@@ -127,7 +127,12 @@ function hintHash(value: string): string {
  * both compute the same slot.
  */
 export function nativeCatalogScope(envUnset: readonly string[] | undefined): string | undefined {
-  return Array.isArray(envUnset) && envUnset.length > 0 ? JSON.stringify(envUnset) : undefined;
+  if (!Array.isArray(envUnset)) return undefined;
+  // Sorted+deduped here, not trusted from the store: a hand-edited or
+  // freshly-typed list can arrive in any order, and the scope doubles as a
+  // cache-file identity that must not churn between restarts.
+  const keys = [...new Set(envUnset.filter(k => typeof k === 'string' && k.trim()))].map(k => k.trim()).sort();
+  return keys.length > 0 ? JSON.stringify(keys) : undefined;
 }
 
 /** `env` object → short hash, memoized: env selects the CLI profile, which

@@ -112,6 +112,12 @@ omp acp ──initialize──▶ agentInfo.version
   后回一句 `daemon.passthrough_output_only`（"输出只画在终端，/term 可截图"），
   toggle 类命令仍保持静默。真正把尾屏内容回帖（`utils/terminal-renderer` → 一条文本）
   仍未做：那需要 worker→daemon 回传，且屏幕可能带密钥。
+- **探测 argv 与会话 argv 不完全一致**：探测只 spawn `<bin> --session-dir <tmp> acp`，不带
+  会话启动时的 `--plugin-dir`（botmux 内建 plugin 目录 + 每 bot 的 `skillPluginDir`）与
+  会话 cwd。所以只存在于 plugin 目录里的 `skill:*`（含 botmux 自己的 `botmux-send` /
+  `botmux-ask`）不会进 ④ 段，也不参与透传；这类名字仍可作为 prompt 文本交给模型。
+  补齐需要把 plugin 目录沿 hint 传进探测（该 helper 有建目录/刷新副作用），本期按
+  "探测自报的 profile 级命令表"定位，未做。
 - **持久模态（picker）命令**：`/session` `/switch` `/modelpreset` `/plugins`
   `/marketplace` 可能长期占住 composer，`prompt_ready` 不再发生 → 后续入站排队，直到
   用户关掉模态或重启 CLI（`/model` 裸发在跨 CLI local 集合里早就有同样风险）。daemon
