@@ -1,4 +1,4 @@
-import { isLocalCliCommand } from './passthrough-commands.js';
+import { isLocalCliCommandFor } from './cli-local-commands.js';
 
 export interface LocalPassthroughEligibility {
   readonly content: string;
@@ -7,6 +7,8 @@ export interface LocalPassthroughEligibility {
   readonly followUpTurnId?: string;
   readonly isRemoteBackend: boolean;
   readonly runnerFramedInput: boolean;
+  /** CLI running this session — selects its own local-only command set. */
+  readonly cliId?: string;
 }
 
 /**
@@ -16,8 +18,9 @@ export interface LocalPassthroughEligibility {
  *
  * Strictly bounded to:
  *  - an explicit `turnId` (never synthesises a turn identity);
- *  - known local-only CLI commands ({@link isLocalCliCommand}, e.g. `/clear`,
- *    `/new`, `/model`, `/cost`, `/effort`, …) — model-invoking passthroughs
+ *  - known local-only CLI commands ({@link isLocalCliCommandFor}: the cross-CLI
+ *    set plus this CLI's own table, e.g. `/clear`, `/model`, `/share`) —
+ *    model-invoking passthroughs
  *    (`/compact`, `/review`, `/btw`, `/goal`, custom skills/commands) never match;
  *  - interactive local TUI backends (remote backends such as mojo/riff and
  *    framed runners own their own turn lifecycle);
@@ -30,7 +33,7 @@ export function isLocalPassthroughTurnEligible(input: LocalPassthroughEligibilit
   if (input.followUpContent && (!input.followUpTurnId || input.followUpTurnId === input.turnId)) {
     return false;
   }
-  return isLocalCliCommand(input.content);
+  return isLocalCliCommandFor(input.cliId, input.content);
 }
 
 export interface PendingLocalPassthroughTurn {

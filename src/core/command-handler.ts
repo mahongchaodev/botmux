@@ -83,6 +83,7 @@ import { handleDashboardCommand } from './dashboard-command/index.js';
 import { handleProjectGroupRoles } from './dashboard-command/groups.js';
 import { handleGroupSessionsCommand } from './group-sessions-command.js';
 import { ALL_CLI_IDS, cliAliasesSelecting, createCliAdapterSync, resolveCliName } from '../adapters/cli/registry.js';
+import { nativePassthroughCommands, readNativeCommandCatalog, refreshNativeCommandCatalog } from '../adapters/cli/native-commands.js';
 import type { CliId, ResumableSession } from '../adapters/cli/types.js';
 import { resolveCliRuntime, runtimeInstallationKey } from '../adapters/cli/runtime.js';
 import { cliSelectionSnapshot, sessionCliPathOverride } from './cli-selection-snapshot.js';
@@ -433,6 +434,22 @@ export function resolveBotDisabledPassthroughCommands(larkAppId?: string): Set<s
  * cycle). Re-exported here so existing callers are unaffected. */
 export { cliHasNoRawPassthroughSurface } from './passthrough-commands.js';
 
+/**
+ * Whether this bot feeds its CLI's probed native command catalog into the
+ * passthrough set. Default ON — a CLI that advertises its own command surface
+ * should be usable from IM without per-bot configuration; `false` restores the
+ * fixed allowlist behaviour, and individual native commands stay removable
+ * through `disabledPassthroughCommands` (deny-wins).
+ */
+function nativePassthroughEnabled(larkAppId?: string): boolean {
+  if (!larkAppId) return true;
+  try {
+    return getBot(larkAppId).config.nativePassthroughCommands !== false;
+  } catch {
+    return true;
+  }
+}
+
 export function resolvePassthroughCommands(larkAppId?: string, cliIdOverride?: string, includeCustom = true, transport?: 'terminal' | 'acp'): Set<string> {
   const effective = new Set(PASSTHROUGH_COMMANDS);
   if (!larkAppId && !cliIdOverride) return effective;
@@ -475,6 +492,14 @@ export function resolvePassthroughCommands(larkAppId?: string, cliIdOverride?: s
   }
   for (const c of resolveAdapterDefaultPassthroughCommands(larkAppId, effectiveCliId, transport)) {
     effective.add(c);
+  }
+  // CLI-native catalog (probed from the CLI itself, see
+  // adapters/cli/native-commands.ts): every command the CLI's own TUI accepts
+  // becomes reachable from IM without a bot upgrade. Added BEFORE the adapter
+  // exclusions so the adapter (or a bot via disabledPassthroughCommands) can
+  // still prune a native command that opens a blocking modal.
+  if (nativePassthroughEnabled(larkAppId)) {
+    for (const c of nativePassthroughCommands(effectiveCliId)) effective.add(c);
   }
   for (const c of resolveAdapterExcludedPassthroughCommands(larkAppId, effectiveCliId, transport)) {
     effective.delete(c);
@@ -9448,13 +9473,39 @@ export async function handleCommand(
           : [];
         const mcpServers = listMcpServerNames(workingDir);
 
+        // ⑤ CLI 原生命令目录：由适配层探测 CLI 自报的命令表（oh-my-pi 走 ACP）。
+        // `--refresh` 现场重探一次；探测失败保留上一次缓存/内置兜底，展示口径与
+        // resolvePassthroughCommands 一致（剔除 adapter 排除项与 bot 禁用项）。
+        const nativeRefresh = /(?:^|\s)--refresh(?:\s|$)/.test(message.content ?? '');
+        if (!noPassthrough && nativeRefresh) {
+          await refreshNativeCommandCatalog(effectiveCliId, {
+            ...(adapterPathOverride ? { bin: adapterPathOverride } : {}),
+          });
+        }
+        const nativeAllowed = !noPassthrough && nativePassthroughEnabled(larkAppId ?? ds?.larkAppId);
+        const nativeNames = nativeAllowed
+          ? nativePassthroughCommands(effectiveCliId).filter(c => !adapterExcluded.has(c) && !botDisabled.has(c))
+          : [];
+        const nativeCatalog = nativeAllowed ? readNativeCommandCatalog(effectiveCliId) : undefined;
+
         const delegatedCommands = [...sessionDelegatedSlashCommands(botCfg, ds, config.daemon.backendType)];
         const card = buildSlashListCard(
-          { delegatedCommands, cliName, builtin, adapterDefaults, custom, disabled, excluded, discovered, workingDir, mcpServers, discoverySupported },
+          {
+            delegatedCommands, cliName, builtin, adapterDefaults, custom, disabled, excluded, discovered,
+            workingDir, mcpServers, discoverySupported,
+            native: nativeCatalog
+              ? {
+                  names: nativeNames,
+                  source: nativeCatalog.source,
+                  ...(nativeCatalog.version ? { version: nativeCatalog.version } : {}),
+                  probedAt: nativeCatalog.probedAt,
+                }
+              : undefined,
+          },
           loc,
         );
         await sessionReply(rootId, card, 'interactive');
-        logger.info(`[${logTag}] /list-slash-command builtin=${builtin.length} custom=${custom.length} discovered=${discovered.length}`);
+        logger.info(`[${logTag}] /list-slash-command builtin=${builtin.length} custom=${custom.length} discovered=${discovered.length} native=${nativeNames.length} source=${nativeCatalog?.source ?? 'none'}`);
         break;
       }
 

@@ -855,6 +855,14 @@ export function buildSlashListCard(
     custom: string[];
     disabled?: string[];
     excluded?: string[];
+    /** CLI-native command catalog probed from the CLI itself (see
+     *  `adapters/cli/native-commands.ts`); omitted when the CLI declares none. */
+    native?: {
+      names: string[];
+      source: 'probe' | 'fallback';
+      version?: string;
+      probedAt: number;
+    };
     discovered: { name: string; description?: string }[];
     workingDir: string;
     mcpServers: string[];
@@ -926,7 +934,25 @@ export function buildSlashListCard(
     elements.push({ tag: 'hr' });
   }
 
-  // ④ 自动发现（命令 / skill / 插件）
+  // ④ CLI 原生命令目录（适配层探测的 CLI 自报命令表）
+  if (params.native) {
+    const { names, source, version, probedAt } = params.native;
+    const stamp = probedAt > 0 ? new Date(probedAt).toISOString().slice(0, 16).replace('T', ' ') : '—';
+    const sourceNote = source === 'probe'
+      ? t('slashlist.part_native_source_probe', { cliName, version: version ?? '—', time: stamp }, locale)
+      : t('slashlist.part_native_source_fallback', undefined, locale);
+    const MAX_NATIVE = 120;
+    const shown = names.slice(0, MAX_NATIVE);
+    elements.push({
+      tag: 'markdown',
+      content: `**${t('slashlist.part_native', undefined, locale)}**　·　${names.length}\n${sourceNote}\n${
+        shown.length ? asCode(shown) : t('slashlist.part_native_empty', undefined, locale)
+      }${names.length > MAX_NATIVE ? `\n${t('slashlist.more', { n: String(names.length - MAX_NATIVE) }, locale)}` : ''}`,
+    });
+    elements.push({ tag: 'hr' });
+  }
+
+  // ⑤ 自动发现（命令 / skill / 插件）
   const markdownCliName = escapeMd(cliName);
   const discHeading = `**${t('slashlist.part_discovered', { cliName: markdownCliName }, locale)}**`;
   if (!discoverySupported) {

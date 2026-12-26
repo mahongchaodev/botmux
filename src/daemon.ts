@@ -779,7 +779,9 @@ import {
   rawInputFenceFor,
 } from './core/worker-pool.js';
 import { notePromptCacheKeepaliveTurnStarted, runPromptCacheKeepaliveSweep, statuslineContextTokens } from './core/prompt-cache-keepalive.js';
-import { IDLE_AUTO_COMPACT_DEFAULT_MINUTES, idleAutoCompactNoticeAllowed, invalidateIdleAutoCompactRetryForTurn, isLocalCliCommand, followIdleAutoCompactDefault, noteIdleAutoCompactTurnStarted, runIdleAutoCompactSweep, type IdleAutoCompactNotice, type IdleAutoCompactRefusalReason } from './core/idle-auto-compact.js';
+import { IDLE_AUTO_COMPACT_DEFAULT_MINUTES, idleAutoCompactNoticeAllowed, invalidateIdleAutoCompactRetryForTurn, followIdleAutoCompactDefault, noteIdleAutoCompactTurnStarted, runIdleAutoCompactSweep, type IdleAutoCompactNotice, type IdleAutoCompactRefusalReason } from './core/idle-auto-compact.js';
+import { isLocalCliCommandFor } from './core/cli-local-commands.js';
+import { warmNativeCommandCatalogs } from './adapters/cli/native-commands.js';
 import { resolveIdleAutoCompactPolicy, type IdleAutoCompactConfig, type ResolvedIdleAutoCompactPolicy } from './services/idle-auto-compact-policy.js';
 import { ensureServerThenReapOrphanTmuxServers, orphanTmuxReaperEnabled, reaperCandidateSocketNames } from './core/orphan-tmux-reaper.js';
 import { runPeriodicOrphanSessionSweep, loadRichProcsLinux, enumerateThreadLockHolders, enumerateOrphanPanes, readProcEnviron } from './core/orphan-session-reaper.js';
@@ -30295,7 +30297,12 @@ function deliverPassthroughToExistingSession(
       ? (getBot(larkAppId).config.substituteMode?.replyMode ?? 'thread')
       : 'thread';
     // Passthrough is a raw CLI command (no @-mentions) — window is the sender only.
-    const localCliCommand = isLocalCliCommand(cmd);
+    // CLI-aware: the session's FROZEN CLI decides which of its own commands are
+    // answered locally (e.g. oh-my-pi's `/share`, `/todo`, `/dirs`).
+    const localCliCommand = isLocalCliCommandFor(
+      ds.session.cliLaunchSnapshot?.cliId ?? ds.session.cliId,
+      cmd,
+    );
     const passthroughWindow = buildTurnParticipants(larkAppId, turn.senderOpenId, turn.senderIsBot, undefined);
     beginReplyTargetTurn(ds, turn.replyRootId, turnId, new Date().toISOString(), {
       quoteOnly: substituteReplyMode === 'quote',
@@ -43354,6 +43361,14 @@ export async function startDaemon(botIndex?: number): Promise<void> {
   for (const bot of getAllBots()) {
     markForwardFollowupsSessionsReady(bot.config.larkAppId);
   }
+  // CLI-native slash-command catalogs (oh-my-pi via ACP, …) warm in the
+  // background: the first inbound message must never wait for a probe, and a
+  // stale/absent cache keeps serving the bundled fallback table meanwhile.
+  warmNativeCommandCatalogs(getAllBots().map(bot => ({
+    cliId: bot.config.cliId,
+    ...(bot.config.cliPathOverride ? { cliPathOverride: bot.config.cliPathOverride } : {}),
+    ...(bot.config.env ? { env: bot.config.env } : {}),
+  })));
   // The descriptor was intentionally published before restore so offline CLI
   // mutations delegate to this daemon.  Release those queued IPC calls only
   // after every durable owner is visible in the canonical registry.

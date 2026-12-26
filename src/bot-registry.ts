@@ -2451,6 +2451,14 @@ export interface BotConfig extends WorkflowHumanGatePolicy, PermissionRequestApp
    */
   disabledPassthroughCommands?: string[];
   /**
+   * CLI 原生命令目录（native catalog）是否参与透传。默认开：适配层探测到某个 CLI
+   * 自报的 slash 命令目录（如 oh-my-pi 的 ACP `available_commands_update`）后，这些
+   * 命令无需逐个写进 `customPassthroughCommands` 即可从 IM 直达 CLI。关掉
+   * （显式 `false`）→ 回到固定白名单 + adapter 默认 + 自定义三段的旧行为。
+   * 单条命令仍可用 `disabledPassthroughCommands` 精确禁用（deny-wins）。
+   */
+  nativePassthroughCommands?: boolean;
+  /**
    * Daemon 命令的权限例外名单：列出的命令把权限闸从 canOperate（仅 allowedUsers）降到
    * canTalk（oncall 群成员 / allowedChatGroups / chatGrant / globalGrant / p2pOpen 私聊
    * 等对话放行腿）。与 passthrough 无关——命令仍由 daemon 自己处理，只是准入门槛不同。
@@ -5702,6 +5710,8 @@ export function parseBotConfigsFromText(jsonText: string): BotConfig[] {
       acceptSlashFromBots: entry.acceptSlashFromBots === false ? false : undefined,
       customPassthroughCommands,
       disabledPassthroughCommands,
+      // 默认开，只落显式 false。
+      nativePassthroughCommands: entry.nativePassthroughCommands === false ? false : undefined,
       canTalkDaemonCommands,
       // 默认关，只落显式 true。
       bareRenamePassthrough: entry.bareRenamePassthrough === true || undefined,

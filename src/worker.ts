@@ -213,7 +213,8 @@ import { buildCloseResultMessage, normalizeDestroyResult, mayRestoreWriteAdmissi
 import { isRemoteBackendType, killOwnedPersistentBackendTarget as retireOwnedPersistentBackendTarget, killPersistentBackendTarget as retirePersistentBackendTarget, killPersistentSession as retirePersistentSession, probePersistentBackendTarget, probePersistentBackendTargetAfterKill, probePersistentSession, resolvePersistentBackendTarget, shouldRejectPersistentPostKillProbe, type PersistentBackendType } from './core/persistent-backend.js';
 import { finalizeRawCommandDelivery, typeRawCommandLine, writeRawCommandLine } from './core/raw-command-writer.js';
 import { LocalPassthroughTurnTracker, isLocalPassthroughTurnEligible } from './core/local-passthrough-turn.js';
-import { isCompactCommandContent, isLocalCliCommand } from './core/passthrough-commands.js';
+import { isCompactCommandContent } from './core/passthrough-commands.js';
+import { isLocalCliCommandFor } from './core/cli-local-commands.js';
 import {
   decodeTerminalWriteFrameSource,
   terminalWriteFrame,
@@ -9610,6 +9611,7 @@ function armLocalPassthroughTurn(
     followUpTurnId: msg.followUpTurnId,
     isRemoteBackend: isRemote,
     runnerFramedInput: runnerFramed,
+    cliId: cliAdapter?.id,
   })) {
     return;
   }
@@ -9681,7 +9683,7 @@ async function deliverRawInput(msg: Extract<DaemonToWorker, { type: 'raw_input' 
   // later local commands queued until the previous one reaches its prompt-ready
   // settlement; otherwise a bare /model or /effort picker can consume the next
   // command and one ready edge would falsely complete both turns.
-  if (isLocalCliCommand(msg.content) && localPassthroughTurnTracker.peek().length > 0) {
+  if (isLocalCliCommandFor(cliAdapter?.id, msg.content) && localPassthroughTurnTracker.peek().length > 0) {
     if (requeueAtHead) freshnessInputQueue.prependRaw(msg);
     else freshnessInputQueue.enqueueRaw(msg);
     log(`Deferred local passthrough until the previous local command settles: ${msg.content}`);
@@ -21127,6 +21129,7 @@ function snapshotClaudePreStartForLocalPassthrough(
     followUpTurnId: msg.followUpTurnId,
     isRemoteBackend: isRemoteBackendType(effectiveBackendType),
     runnerFramedInput: cliAdapter?.runnerFramedInput === true,
+    cliId: cliAdapter?.id,
   })) return undefined;
   const current = currentClaudePtyStartEvidence();
   if (!current) return undefined;
