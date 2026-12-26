@@ -843,7 +843,9 @@ function clipDesc(desc?: string): string {
  * Build the `/list-slash-command` card (schema 2.0): a coloured header and five
  * sections — ① fixed passthrough allowlist, ② adapter-default passthrough,
  * ③ user-configured custom passthrough, ④ the CLI's own probed native command
- * catalog, ⑤ auto-discovered CLI commands/skills/plugins rendered as a paginated
+ * catalog (absent when the CLI declares none — the discovered section then takes
+ * ④, so the list never shows a numbering gap), ⑤ auto-discovered CLI
+ * commands/skills/plugins rendered as a paginated
  * native table (command | description). An optional MCP servers note is appended.
  */
 export function buildSlashListCard(
@@ -935,6 +937,10 @@ export function buildSlashListCard(
   }
 
   // ④ CLI 原生命令目录（适配层探测的 CLI 自报命令表）
+  /** Circled section numbers, assigned in render order: a section that renders
+   *  nothing (no native catalog) must not leave a hole in the numbering. */
+  const CIRCLED = ['①', '②', '③', '④', '⑤', '⑥'] as const;
+  const nativeOrdinal = params.native ? CIRCLED[3] : undefined;
   if (params.native) {
     const { names, source, version, probedAt } = params.native;
     const stamp = probedAt > 0 ? new Date(probedAt).toISOString().slice(0, 16).replace('T', ' ') : '—';
@@ -945,7 +951,7 @@ export function buildSlashListCard(
     const shown = names.slice(0, MAX_NATIVE);
     elements.push({
       tag: 'markdown',
-      content: `**${t('slashlist.part_native', undefined, locale)}**　·　${names.length}\n${sourceNote}\n${
+      content: `**${t('slashlist.part_native', { n: nativeOrdinal! }, locale)}**　·　${names.length}\n${sourceNote}\n${
         shown.length ? asCode(shown) : t('slashlist.part_native_empty', undefined, locale)
       }${names.length > MAX_NATIVE ? `\n${t('slashlist.more', { n: String(names.length - MAX_NATIVE) }, locale)}` : ''}`,
     });
@@ -954,7 +960,10 @@ export function buildSlashListCard(
 
   // ⑤ 自动发现（命令 / skill / 插件）
   const markdownCliName = escapeMd(cliName);
-  const discHeading = `**${t('slashlist.part_discovered', { cliName: markdownCliName }, locale)}**`;
+  const discHeading = `**${t('slashlist.part_discovered', {
+    n: nativeOrdinal ? CIRCLED[4] : CIRCLED[3],
+    cliName: markdownCliName,
+  }, locale)}**`;
   if (!discoverySupported) {
     elements.push({
       tag: 'markdown',

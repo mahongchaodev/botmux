@@ -793,6 +793,31 @@ describe('buildSlashListCard', () => {
     expect(markdown).not.toContain('<at id=all></at>');
   });
 
+  it('numbers sections without a gap when the CLI advertises no native catalog', () => {
+    const md = (params: Record<string, unknown>) => parse(buildSlashListCard({
+      cliName: 'Claude Code',
+      builtin: ['/clear'],
+      custom: [],
+      discovered: [{ name: 'disc' }],
+      workingDir: '/workspace',
+      mcpServers: [],
+      ...params,
+    }, 'en')).body.elements
+      .filter((element: any) => element.tag === 'markdown')
+      .map((element: any) => element.content)
+      .join('\n');
+    // No native catalog: the discovered section is ④, not a lone ⑤.
+    expect(md({ discoverySupported: true })).toContain('④ Auto-discovered');
+    expect(md({ discoverySupported: true })).not.toContain('⑤ Auto-discovered');
+    // Native catalog present: it takes ④ and pushes discovered to ⑤.
+    const withNative = md({
+      discoverySupported: true,
+      native: { names: ['/share'], source: 'probe', version: '1.0.0', probedAt: Date.now() },
+    });
+    expect(withNative).toContain('④ CLI-native commands');
+    expect(withNative).toContain('⑤ Auto-discovered');
+  });
+
   it('renders discovered commands in an auto-height table', () => {
     const card = parse(buildSlashListCard({
       cliName: 'codex',
