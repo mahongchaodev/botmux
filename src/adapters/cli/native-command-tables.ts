@@ -25,6 +25,11 @@ export interface NativeCommandFallback {
   readonly commands: readonly string[];
   /** Subset of {@link commands} answered locally (no model turn). */
   readonly local: readonly string[];
+  /** Subset of {@link local} whose payload is the *output* (listing / panel).
+   *  The CLI paints it in its own TUI, so IM gets nothing unless we say so;
+   *  these get a one-line "output stays in the terminal" notice. Toggles and
+   *  settings commands stay out — a notice there would be pure noise. */
+  readonly outputs: readonly string[];
 }
 
 /**
@@ -62,13 +67,26 @@ const OH_MY_PI_LOCAL_COMMANDS: readonly string[] = [
   'marketplace', 'ssh',
 ];
 
+/** Payload commands (see {@link NativeCommandFallback.outputs}), plus the ones
+ *  `LOCAL_CLI_COMMANDS` already covers for every CLI: verified in `omp` 19.6.1
+ *  that `/share` `/dump` answer through `output()` panels, and the rest follow
+ *  the same "Show …" contract. */
+const OH_MY_PI_OUTPUT_COMMANDS: readonly string[] = [
+  'todo', 'jobs', 'stats', 'perf', 'tools', 'changelog', 'session', 'dirs',
+  'export', 'dump', 'trace', 'share', 'usage', 'context',
+];
+
 export const NATIVE_COMMAND_TABLES: Readonly<Record<string, NativeCommandFallback>> = {
-  'oh-my-pi': { commands: OH_MY_PI_COMMANDS, local: OH_MY_PI_LOCAL_COMMANDS },
+  'oh-my-pi': { commands: OH_MY_PI_COMMANDS, local: OH_MY_PI_LOCAL_COMMANDS, outputs: OH_MY_PI_OUTPUT_COMMANDS },
 };
 
 /** `table.local` → Set, built once: the classifier sits on the per-message path. */
 const LOCAL_SETS: ReadonlyMap<string, ReadonlySet<string>> = new Map(
   Object.entries(NATIVE_COMMAND_TABLES).map(([cliId, table]) => [cliId, new Set(table.local)]),
+);
+
+const OUTPUT_SETS: ReadonlyMap<string, ReadonlySet<string>> = new Map(
+  Object.entries(NATIVE_COMMAND_TABLES).map(([cliId, table]) => [cliId, new Set(table.outputs)]),
 );
 
 /** Static fallback command names (no `/` prefix) for a CLI, or `undefined`. */
@@ -79,4 +97,9 @@ export function nativeCommandFallback(cliId: string | undefined): readonly strin
 /** Commands a CLI answers locally (no model turn). Undefined for unknown CLIs. */
 export function nativeCommandLocalSet(cliId: string | undefined): ReadonlySet<string> | undefined {
   return cliId ? LOCAL_SETS.get(cliId) : undefined;
+}
+
+/** `table.outputs` → Set, built once; undefined for unknown CLIs. */
+export function nativeCommandOutputSet(cliId: string | undefined): ReadonlySet<string> | undefined {
+  return cliId ? OUTPUT_SETS.get(cliId) : undefined;
 }

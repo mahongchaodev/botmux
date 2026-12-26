@@ -13,7 +13,7 @@
  * path and importable wherever `isLocalCliCommand` is.
  */
 import { isLocalCliCommand } from './passthrough-commands.js';
-import { nativeCommandLocalSet } from '../adapters/cli/native-command-tables.js';
+import { nativeCommandLocalSet, nativeCommandOutputSet } from '../adapters/cli/native-command-tables.js';
 
 /**
  * True when `cmd` is answered locally by this CLI: either a cross-CLI local
@@ -28,4 +28,16 @@ export function isLocalCliCommandFor(cliId: string | undefined, cmd: string): bo
   const name = cmd.trim().split(/\s+/)[0]?.toLowerCase();
   if (!name) return false;
   return nativeCommandLocalSet(cliId)?.has(name.replace(/^\//, '')) === true;
+}
+
+/**
+ * True when the command runs locally **and** its value is the output the CLI
+ * paints in its own TUI (listing / panel): `/share`'s link, `/todo`'s list. IM
+ * cannot see that surface, so the caller should say so instead of staying mute.
+ */
+export function isOutputOnlyCliCommandFor(cliId: string | undefined, cmd: string): boolean {
+  if (!cliId || /[\r\n]/.test(cmd)) return false;
+  const name = cmd.trim().split(/\s+/)[0]?.toLowerCase().replace(/^\//, '');
+  if (!name) return false;
+  return nativeCommandOutputSet(cliId)?.has(name) === true;
 }

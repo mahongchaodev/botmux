@@ -48,9 +48,9 @@ omp acp ──initialize──▶ agentInfo.version
   落定后再跑插件遮蔽审计）；`/list-slash-command --refresh` 现场重探。
 - 探测的二进制/env：与 adapter 一致地经 `resolveCommand(cliPathOverride ?? 'omp')` 解析
   （pm2/systemd 的 daemon PATH 常常找不到 CLI，而会话是登录 shell 解析的），bot 的 `env`
-  一并注入（决定 profile 与 `skill:*` 可见性）。缓存按 cliId 单槽并记录产生它的
-  `binHint`：出现**另一个** `cliPathOverride` 时视为过期重探（最小间隔 60s，避免两个 bot
-  交替时每消息起探测）；无 override 的 bot 复用同槽。
+  一并注入（决定 profile 与 `skill:*` 可见性）。缓存**按 CLI + 二进制分槽**
+  （`<cliId>.json` / `<cliId>.<binHash8>.json`，内存、磁盘、单飞、退避全按槽），
+  两个 override 不同的 bot 各探各的，永不复用对方的名单；无 override 的 bot 用无后缀槽。
 
 ## 3. 本地命令分类（不产生回复的必须能落账）
 
@@ -76,7 +76,9 @@ omp acp ──initialize──▶ agentInfo.version
 ## 4. 配置与可见性
 
 - `bots.json`：`nativePassthroughCommands: false` 关掉本 bot 的 catalog 合并（默认开）。
-  单条命令仍用 `disabledPassthroughCommands`。
+  单条命令仍用 `disabledPassthroughCommands`，支持一个尾部通配（`/skill:*` 关掉整族
+  skill 命令；只认尾部 `*`，`normalizeDisabledPassthroughCommand` 与 deny-wins 判定
+  `isPassthroughDenied` 同名解析，dashboard / `/botconfig` / bots.json 三处口径一致）。
 - `/list-slash-command`：新增 ④ CLI 原生命令段（名字、条数、来源 = `<cli> <version>`
   自报 + 探测时间 / 兜底清单提示），`--refresh` 现场重探。⑤ 仍是文件系统自动发现。
 - 能力边界：本机制只对**有 live TUI / raw input 面**的 CLI 生效；
@@ -94,24 +96,19 @@ omp acp ──initialize──▶ agentInfo.version
 - 企微侧的 command trigger 校验仍用自己的集合（`wecomTriggerPassthrough`），
   未接 catalog —— 那是绑定校验面，不是聊天透传面，后续可单独接。
 
-## 5.1 已知边界（本期内不解决）
+## 5.1 已知边界
 
-- **只画在 TUI 面板里的输出无法回流**：`/share` `/dump` `/export` `/todo` `/jobs`
-  `/stats` `/perf` `/tools` `/context` `/usage` `/session` `/dirs` 用 `output()` 面板回显、
-  不写 transcript（已在 19.6.1 的 bundle 里核对 `/dump` `/share` 走 `t.output`）；标成
-  local 后卡片按"无需回复"结算，用户只看到命令执行成功。注意这不是本期引入的口径：
-  `/usage` `/context` `/export` 早在跨 CLI `LOCAL_CLI_COMMANDS` 里就是同一行为。候选解法：
-  settle 时把终端尾屏（`utils/terminal-renderer`）作为一条文本回帖，或对这些命令回一句
-  "输出仅在终端可见（/term 查看）"。
+- **面板输出不回 IM，但不再静默**：`/share` `/dump` `/todo` `/jobs` `/stats` `/context`
+  `/usage` … 用 `output()` 面板回显、不写 transcript（19.6.1 的 bundle 里核对了 `/dump`
+  `/share`）。这些命令在 `native-command-tables.ts` 的 `outputs` 里登记，daemon 投递成功
+  后回一句 `daemon.passthrough_output_only`（"输出只画在终端，/term 可截图"），
+  toggle 类命令仍保持静默。真正把尾屏内容回帖（`utils/terminal-renderer` → 一条文本）
+  仍未做：那需要 worker→daemon 回传，且屏幕可能带密钥。
 - **持久模态（picker）命令**：`/session` `/switch` `/modelpreset` `/plugins`
-  `/marketplace` 之类可能长期占住 composer，`prompt_ready` 不再发生 → 后续入站排队，
-  直到用户关掉模态或重启 CLI。daemon 命令（如 `/term`）仍可用，可截图后 Esc 退出；是否
-  把它们放进 oh-my-pi 的 `excludedPassthroughCommands` 取决于"透传能力"与"卡住风险"的
-  取舍，本期按前者优先。
-- **多 bot 同一 CLI 的 override 差异**：缓存按 cliId 单槽，两个 bot 用不同
-  `cliPathOverride` 时互相覆盖（各自重探，60s 内不重复）。需要严格隔离时应改为
-  `<cliId>.<binHint>.json`。
-
+  `/marketplace` 可能长期占住 composer，`prompt_ready` 不再发生 → 后续入站排队，直到
+  用户关掉模态或重启 CLI（`/model` 裸发在跨 CLI local 集合里早就有同样风险）。daemon
+  命令（如 `/term`）仍可用，截图后 Esc 退出。是否把这些命令放进 oh-my-pi 的
+  `excludedPassthroughCommands` 是"透传能力 vs 卡住风险"的取舍，本期按前者优先。
 ## 6. 验证
 
 - `test/native-command-catalog.test.ts`：解析归一化、磁盘/兜底优先级、daemon 遮蔽、

@@ -5,6 +5,7 @@
  * The probe itself is exercised manually (`omp acp`); these tests stay hermetic —
  * they feed the on-disk cache and assert the hot-path read, never spawn a CLI.
  */
+import { createHash } from 'node:crypto';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -23,7 +24,7 @@ import {
 } from '../src/adapters/cli/native-commands.js';
 import { NATIVE_COMMAND_TABLES } from '../src/adapters/cli/native-command-tables.js';
 import { parseNativeCommandCatalog } from '../src/adapters/cli/omp-native-commands.js';
-import { isLocalCliCommandFor } from '../src/core/cli-local-commands.js';
+import { isLocalCliCommandFor, isOutputOnlyCliCommandFor } from '../src/core/cli-local-commands.js';
 import { DAEMON_COMMANDS, LOCAL_CLI_COMMANDS } from '../src/core/passthrough-commands.js';
 
 // Adapter construction is a synchronous shell probe in the real registry; the
@@ -58,9 +59,16 @@ afterEach(() => {
   rmSync(cacheDir, { recursive: true, force: true });
 });
 
+function slotFile(cliId: string, binHint?: string): string {
+  if (!binHint) return join(cacheDir, `${cliId}.json`);
+  const hash = createHash('sha256').update(binHint).digest('hex').slice(0, 8);
+  return join(cacheDir, `${cliId}.${hash}.json`);
+}
+
 function writeCatalog(cliId: string, payload: Record<string, unknown>): void {
   mkdirSync(cacheDir, { recursive: true });
-  writeFileSync(join(cacheDir, `${cliId}.json`), JSON.stringify({ schema: 2, cliId, ...payload }));
+  const binHint = typeof payload.binHint === 'string' ? payload.binHint : undefined;
+  writeFileSync(slotFile(cliId, binHint), JSON.stringify({ schema: 2, cliId, ...payload }));
 }
 
 /** A probe stub that records the options it was called with. */
@@ -181,24 +189,31 @@ describe('probe wiring: hints, single-flight, background refresh', () => {
     expect(readNativeCommandCatalog('oh-my-pi')?.source).toBe('fallback');
   });
 
-  it('re-probes on a different binary hint and keeps the hint in the cache', async () => {
+  it('keeps one slot per binary hint so two overrides never share names', async () => {
     writeCatalog('oh-my-pi', {
       source: 'probe', probedAt: Date.now(), binHint: '/opt/omp-a', commands: [{ name: 'share' }],
     });
-    const stub = stubProbe({ commands: [{ name: 'share' }, { name: 'todo' }], version: '9.9.9' });
+    const stub = stubProbe({ commands: [{ name: 'todo' }], version: '9.9.9' });
     __testOnly_configureNativeProbe('oh-my-pi', stub.probe);
     __testOnly_enableBackgroundRefresh(true);
     // Same hint: the cached catalog is current, so no probe is even started
     // (the probe stub would record synchronously at call time).
-    readNativeCommandCatalog('oh-my-pi', { bin: '/opt/omp-a' });
+    expect(readNativeCommandCatalog('oh-my-pi', { bin: '/opt/omp-a' })).toMatchObject({ source: 'probe' });
     await Promise.resolve();
     expect(stub.calls).toHaveLength(0);
-    // Another bot's binary: the cached names belong to a different CLI build.
-    readNativeCommandCatalog('oh-my-pi', { bin: '/opt/omp-b' });
+    // Another bot's binary: its own slot starts on the bundled fallback and
+    // schedules its own probe — it never reads or overwrites the first slot.
+    const other = readNativeCommandCatalog('oh-my-pi', { bin: '/opt/omp-b' });
+    expect(other).toMatchObject({ source: 'fallback' });
+    expect(nativePassthroughCommands('oh-my-pi', { bin: '/opt/omp-b' })).toContain('/share');
     await vi.waitFor(() => expect(stub.calls).toHaveLength(1));
     expect(stub.calls[0]).toMatchObject({ bin: '/opt/omp-b' });
     expect(readNativeCommandCatalog('oh-my-pi', { bin: '/opt/omp-b' }))
       .toMatchObject({ source: 'probe', version: '9.9.9', binHint: '/opt/omp-b' });
+    // The first slot still serves its own catalog, untouched by the second.
+    const first = readNativeCommandCatalog('oh-my-pi', { bin: '/opt/omp-a' });
+    expect(first).toMatchObject({ source: 'probe', binHint: '/opt/omp-a' });
+    expect(nativePassthroughCommands('oh-my-pi', { bin: '/opt/omp-a' })).not.toContain('/todo');
   });
 
   it('shares one probe between concurrent refreshes', async () => {
@@ -212,19 +227,24 @@ describe('probe wiring: hints, single-flight, background refresh', () => {
     expect(a).toBe(b);
   });
 
-  it('warms one probe per CLI with that bot binary and env, then resolves', async () => {
+  it('warms one probe per CLI+binary slot with that bot env, then resolves', async () => {
     const stub = stubProbe({ commands: [{ name: 'share' }], version: '1.0.0' });
     __testOnly_configureNativeProbe('oh-my-pi', stub.probe);
     await warmNativeCommandCatalogs([
       { cliId: 'oh-my-pi', cliPathOverride: '/opt/omp-x', env: { HOME: '/tmp/h' } },
-      { cliId: 'oh-my-pi' },
+      { cliId: 'oh-my-pi', cliPathOverride: '/opt/omp-x' },
       { cliId: 'claude-code' },
       {},
     ]);
     expect(stub.calls).toHaveLength(1);
     expect(stub.calls[0]).toMatchObject({ bin: '/opt/omp-x', env: { HOME: '/tmp/h' } });
-    expect(readNativeCommandCatalog('oh-my-pi'))
+    expect(readNativeCommandCatalog('oh-my-pi', { bin: '/opt/omp-x' }))
       .toMatchObject({ source: 'probe', version: '1.0.0', binHint: '/opt/omp-x' });
+    // A bot on the default binary is a different slot: it warms its own probe.
+    await warmNativeCommandCatalogs([{ cliId: 'oh-my-pi', env: { HOME: '/tmp/h2' } }]);
+    expect(stub.calls).toHaveLength(2);
+    expect(stub.calls[1]).toMatchObject({ env: { HOME: '/tmp/h2' } });
+    expect(stub.calls[1]?.bin).toBeUndefined();
   });
 });
 
@@ -245,6 +265,32 @@ describe('isLocalCliCommandFor', () => {
 
   it('treats a multiline body as prompt text, never as a local command', () => {
     expect(isLocalCliCommandFor('oh-my-pi', '/share\nwhat about this')).toBe(false);
+    expect(isOutputOnlyCliCommandFor('oh-my-pi', '/share\nwhat about this')).toBe(false);
+  });
+
+  it('marks payload commands so IM is not left silent, not bare toggles', () => {
+    expect(isOutputOnlyCliCommandFor('oh-my-pi', '/share')).toBe(true);
+    expect(isOutputOnlyCliCommandFor('oh-my-pi', '/todo list')).toBe(true);
+    expect(isOutputOnlyCliCommandFor('oh-my-pi', '/switch')).toBe(false);
+    expect(isOutputOnlyCliCommandFor('oh-my-pi', '/model')).toBe(false);
+    expect(isOutputOnlyCliCommandFor('oh-my-pi', '/compact')).toBe(false);
+    expect(isOutputOnlyCliCommandFor('claude-code', '/share')).toBe(false);
+    expect(isOutputOnlyCliCommandFor(undefined, '/share')).toBe(false);
+  });
+
+  it('a /skill:* wildcard prunes the whole probed skill family (deny-wins)', () => {
+    getBotMock.mockReturnValue({
+      config: { cliId: 'oh-my-pi', disabledPassthroughCommands: ['/skill:*'] },
+    });
+    writeCatalog('oh-my-pi', {
+      source: 'probe',
+      probedAt: Date.now(),
+      commands: [{ name: 'skill:lark-cli' }, { name: 'skill:other' }, { name: 'share' }],
+    });
+    const effective = resolvePassthroughCommands('app-x');
+    expect(effective.has('/skill:lark-cli')).toBe(false);
+    expect(effective.has('/skill:other')).toBe(false);
+    expect(effective.has('/share')).toBe(true);
   });
 });
 describe('resolvePassthroughCommands × native catalog', () => {

@@ -227,6 +227,35 @@ export function normalizePassthroughCommand(cmd: unknown): string | null {
   return normalized;
 }
 
+/** Normalize one `disabledPassthroughCommands` entry. Same shape rule as
+ *  {@link normalizePassthroughCommand} plus one wildcard form — `/skill:*`
+ *  disables every `/skill:<name>` (the probed catalog carries dozens of them,
+ *  and listing each by hand does not survive a CLI upgrade). Only a trailing
+ *  `*` is a wildcard; `*` anywhere else stays an invalid name. */
+export function normalizeDisabledPassthroughCommand(cmd: unknown): string | null {
+  if (typeof cmd !== 'string') return null;
+  const trimmed = cmd.trim().toLowerCase();
+  // bots.json entries may omit the leading `/` (the registry adds it for the
+  // exact-name form); keep both spellings accepted here.
+  const slashed = trimmed.startsWith('/') ? trimmed : `/${trimmed}`;
+  if (!slashed.endsWith('*')) return normalizePassthroughCommand(slashed);
+  const prefix = slashed.slice(0, -1).replace(/\s+/g, '');
+  if (!/^\/[a-z0-9:_.+-]+$/.test(prefix)) return null;
+  return `${prefix}*`;
+}
+
+/** Deny-wins test for a bot's disabled list: exact names plus `/prefix:*`. */
+export function isPassthroughDenied(disabled: Iterable<string>, cmd: string): boolean {
+  for (const entry of disabled) {
+    if (entry.endsWith('*')) {
+      if (cmd.startsWith(entry.slice(0, -1))) return true;
+    } else if (entry === cmd) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Parse free-text dashboard / `/botconfig` input into a normalized, deduped
  * custom passthrough command list. Separators are comma/newline, plus a space

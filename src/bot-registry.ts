@@ -108,7 +108,7 @@ import {
 import { syncHostedOAuthTransport, __testOnly_resetHostedOAuthClient } from './im/lark/hosted/hosted-oauth-client.js';
 import type { BotSkillPolicy, SkillSelector } from './core/skills/types.js';
 import { normalizeStartupCommandList } from './core/startup-commands.js';
-import { DAEMON_COMMANDS, SLASH_COMMAND_SHAPE } from './core/passthrough-commands.js';
+import { DAEMON_COMMANDS, SLASH_COMMAND_SHAPE, normalizeDisabledPassthroughCommand } from './core/passthrough-commands.js';
 import { droppedReservedPerBotEnvKeys, sanitizePerBotEnv } from './core/per-bot-env.js';
 import { shouldWarnDroppedReservedEnv } from './core/dropped-env-warn-latch.js';
 import { botEnvLayer } from './core/session-env.js';
@@ -5117,15 +5117,18 @@ export function parseBotConfigsFromText(jsonText: string): BotConfig[] {
     }
 
     // disabledPassthroughCommands：按 bot 禁用默认/自定义透传的 slash 命令。
-    // 归一化与 customPassthroughCommands 共用同一套 SLASH_COMMAND_SHAPE 规则；
-    // daemon 冲突过滤与 deny-wins 合并放在 resolvePassthroughCommands 运行时做。
+    // 归一化与 customPassthroughCommands 共用同一套形状规则，另允许尾部 `*`
+    // 通配（`/skill:*` 覆盖整族）；daemon 冲突过滤与 deny-wins 合并在
+    // resolvePassthroughCommands 运行时做。
     let disabledPassthroughCommands: string[] | undefined;
     if (Array.isArray(entry.disabledPassthroughCommands)) {
+      // Same shape rule as customPassthroughCommands plus the trailing-`*`
+      // wildcard form (`/skill:*`), parsed by the shared normalizer so routing
+      // and the dashboard/config editor cannot disagree.
       const normalized = entry.disabledPassthroughCommands
         .filter((x: any): x is string => typeof x === 'string')
-        .map((x: string) => x.trim().toLowerCase().replace(/\s+/g, '-'))
-        .map((x: string) => (x.startsWith('/') ? x : `/${x}`))
-        .filter((x: string) => SLASH_COMMAND_SHAPE.test(x));
+        .map((x: string) => normalizeDisabledPassthroughCommand(x))
+        .filter((x: string | null): x is string => !!x);
       const uniq = [...new Set<string>(normalized)];
       if (uniq.length > 0) disabledPassthroughCommands = uniq;
     }

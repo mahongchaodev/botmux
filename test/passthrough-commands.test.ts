@@ -3,6 +3,8 @@ import { ALL_CLI_IDS } from '../src/adapters/cli/registry.js';
 import {
   cliHasNoRawPassthroughSurface,
   normalizePassthroughCommand,
+  normalizeDisabledPassthroughCommand,
+  isPassthroughDenied,
   parseCustomPassthroughInput,
   slashInvocationHasArgs,
 } from '../src/core/passthrough-commands.js';
@@ -11,6 +13,29 @@ describe('cliHasNoRawPassthroughSurface', () => {
   it('refuses exactly the structured, runner and service CLIs plus Riff across the whole registry', () => {
     expect(ALL_CLI_IDS.filter(id => cliHasNoRawPassthroughSurface(id)).sort())
       .toEqual(['atomcode', 'codex-app', 'dsh', 'ebsd', 'minimax', 'mir', 'mira', 'onlyloops', 'qodercli', 'riff']);
+  });
+});
+
+describe('disabledPassthroughCommands wildcard', () => {
+  it('accepts one trailing wildcard and keeps the exact-name rule otherwise', () => {
+    expect(normalizeDisabledPassthroughCommand('/skill:*')).toBe('/skill:*');
+    expect(normalizeDisabledPassthroughCommand('skill:*')).toBe('/skill:*');
+    expect(normalizeDisabledPassthroughCommand(' /Skill:* ')).toBe('/skill:*');
+    expect(normalizeDisabledPassthroughCommand('/share')).toBe('/share');
+    // `*` anywhere else, an empty prefix, or a bare `*` stay invalid.
+    expect(normalizeDisabledPassthroughCommand('*')).toBeNull();
+    expect(normalizeDisabledPassthroughCommand('/sk*ill')).toBeNull();
+    expect(normalizeDisabledPassthroughCommand('/')).toBeNull();
+    // Daemon names are still dropped from the disabled list (they never pass through).
+    expect(normalizeDisabledPassthroughCommand('/close')).toBeNull();
+  });
+
+  it('deny-wins matches exact names and wildcard prefixes', () => {
+    expect(isPassthroughDenied(['/share'], '/share')).toBe(true);
+    expect(isPassthroughDenied(['/share'], '/sharex')).toBe(false);
+    expect(isPassthroughDenied(['/skill:*'], '/skill:lark-cli')).toBe(true);
+    expect(isPassthroughDenied(['/skill:*'], '/skills')).toBe(false);
+    expect(isPassthroughDenied([], '/share')).toBe(false);
   });
 });
 

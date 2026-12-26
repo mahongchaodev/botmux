@@ -780,7 +780,7 @@ import {
 } from './core/worker-pool.js';
 import { notePromptCacheKeepaliveTurnStarted, runPromptCacheKeepaliveSweep, statuslineContextTokens } from './core/prompt-cache-keepalive.js';
 import { IDLE_AUTO_COMPACT_DEFAULT_MINUTES, idleAutoCompactNoticeAllowed, invalidateIdleAutoCompactRetryForTurn, followIdleAutoCompactDefault, noteIdleAutoCompactTurnStarted, runIdleAutoCompactSweep, type IdleAutoCompactNotice, type IdleAutoCompactRefusalReason } from './core/idle-auto-compact.js';
-import { isLocalCliCommandFor } from './core/cli-local-commands.js';
+import { isLocalCliCommandFor, isOutputOnlyCliCommandFor } from './core/cli-local-commands.js';
 import { warmNativeCommandCatalogs } from './adapters/cli/native-commands.js';
 import { resolveIdleAutoCompactPolicy, type IdleAutoCompactConfig, type ResolvedIdleAutoCompactPolicy } from './services/idle-auto-compact-policy.js';
 import { ensureServerThenReapOrphanTmuxServers, orphanTmuxReaperEnabled, reaperCandidateSocketNames } from './core/orphan-tmux-reaper.js';
@@ -30385,6 +30385,17 @@ function deliverPassthroughToExistingSession(
     if (localCliCommand) ds.idleAutoCompactArm = idleCompactArm;
     markPassthroughActivity(ds, turnId);
     logger.info(`[${anchor.substring(0, 12)}] Passthrough ${cmd} → worker`);
+    // Listing / panel commands answer inside the CLI's own TUI, which the IM
+    // side never sees (`/share`'s link, `/todo`'s list). Say so once instead of
+    // leaving the user with a silent "success"; toggles stay silent on purpose.
+    if (localCliCommand && isOutputOnlyCliCommandFor(localCliId, cmd)) {
+      void sessionReply(
+        anchor,
+        tr('daemon.passthrough_output_only', { cmd }, localeForBot(larkAppId)),
+        'text',
+        larkAppId,
+      );
+    }
     return true;
   }
   void sessionReply(

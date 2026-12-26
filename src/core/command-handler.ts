@@ -250,7 +250,7 @@ import { runGroupContextSlashCommand } from './group-context-command.js';
 // normalization without a circular import; imported for internal use and
 // re-exported to keep callers (daemon.ts, tests) importing from command-handler
 // unchanged.
-import { DAEMON_COMMANDS, PASSTHROUGH_COMMANDS, normalizePassthroughCommand, parseCustomPassthroughInput, cliHasNoRawPassthroughSurface, narrowFramedPassthroughCommands, slashInvocationHasArgs } from './passthrough-commands.js';
+import { DAEMON_COMMANDS, PASSTHROUGH_COMMANDS, normalizePassthroughCommand, normalizeDisabledPassthroughCommand, isPassthroughDenied, parseCustomPassthroughInput, cliHasNoRawPassthroughSurface, narrowFramedPassthroughCommands, slashInvocationHasArgs } from './passthrough-commands.js';
 export { DAEMON_COMMANDS, PASSTHROUGH_COMMANDS };
 import { antigravityTransport } from '../services/antigravity-transport.js';
 
@@ -403,7 +403,7 @@ export function resolveBotDisabledPassthroughCommands(larkAppId?: string): Set<s
   if (!larkAppId) return disabled;
   try {
     for (const c of getBot(larkAppId).config.disabledPassthroughCommands ?? []) {
-      const normalized = normalizePassthroughCommand(c);
+      const normalized = normalizeDisabledPassthroughCommand(c);
       if (normalized) disabled.add(normalized);
     }
   } catch {
@@ -527,10 +527,15 @@ export function resolvePassthroughCommands(larkAppId?: string, cliIdOverride?: s
         if (normalized) effective.add(normalized);
       }
       // Deny-wins: disabledPassthroughCommands overrides builtin, adapter
-      // defaults, and customPassthroughCommands deterministically.
-      for (const c of botCfg.disabledPassthroughCommands ?? []) {
-        const normalized = normalizePassthroughCommand(c);
-        if (normalized) effective.delete(normalized);
+      // defaults, customPassthroughCommands and the CLI-native catalog
+      // deterministically (`/skill:*` wildcards included).
+      const disabled = (botCfg.disabledPassthroughCommands ?? [])
+        .map(normalizeDisabledPassthroughCommand)
+        .filter((c): c is string => !!c);
+      if (disabled.length > 0) {
+        for (const c of [...effective]) {
+          if (isPassthroughDenied(disabled, c)) effective.delete(c);
+        }
       }
     } catch {
       /* unknown bot — builtin + adapter layer only */
@@ -599,7 +604,7 @@ export function classifyBlockedPassthroughCommand(
   // the adapter-specific modal exclusions / bare-args rules, which are
   // meaningless for framed/structured runners; it must not exempt an explicit
   // bot disable.
-  if (resolveBotDisabledPassthroughCommands(larkAppId).has(normalized)) {
+  if (isPassthroughDenied(resolveBotDisabledPassthroughCommands(larkAppId), normalized)) {
     return { kind: 'disabled_by_bot', cmd: normalized, cliId: effectiveCliId };
   }
   if (cliHasNoRawPassthroughSurface(effectiveCliId)) return undefined;
@@ -9434,11 +9439,11 @@ export async function handleCommand(
           ? new Set<string>()
           : resolveBotDisabledPassthroughCommands(larkAppId);
         const builtin = noPassthrough
-          ? narrowFramed.filter(c => !botDisabled.has(c))
-          : [...PASSTHROUGH_COMMANDS].filter(c => !adapterExcluded.has(c) && !botDisabled.has(c));
+          ? narrowFramed.filter(c => !isPassthroughDenied(botDisabled, c))
+          : [...PASSTHROUGH_COMMANDS].filter(c => !adapterExcluded.has(c) && !isPassthroughDenied(botDisabled, c));
         const adapterDefaults = noPassthrough
           ? []
-          : resolveAdapterDefaultPassthroughCommands(larkAppId, effectiveCliId, listTransport).filter(c => !adapterExcluded.has(c) && !botDisabled.has(c));
+          : resolveAdapterDefaultPassthroughCommands(larkAppId, effectiveCliId, listTransport).filter(c => !adapterExcluded.has(c) && !isPassthroughDenied(botDisabled, c));
         // 只展示「实际生效」的 custom 命令：用与 resolvePassthroughCommands 同一套
         // normalize 过滤掉手写 bots.json 里遮蔽 daemon 命令 / 非法 / 被 disabled 覆盖的项
         // （parser 出于兼容会保留它们，但路由会丢弃），避免 `/status` 之类被展示成可用却走 daemon。
@@ -9446,12 +9451,12 @@ export async function handleCommand(
         const custom = noPassthrough ? [] : [...new Set(
           (botCfg?.customPassthroughCommands ?? [])
             .map(normalizePassthroughCommand)
-            .filter((c): c is string => !!c && !botDisabled.has(c)),
+            .filter((c): c is string => !!c && !isPassthroughDenied(botDisabled, c)),
         )];
         const disabled = noPassthrough
-          ? narrowFramed.filter(c => botDisabled.has(c))
+          ? narrowFramed.filter(c => isPassthroughDenied(botDisabled, c))
           : [...botDisabled];
-        const excluded = noPassthrough ? [] : [...adapterExcluded].filter(c => !custom.includes(c) && !botDisabled.has(c));
+        const excluded = noPassthrough ? [] : [...adapterExcluded].filter(c => !custom.includes(c) && !isPassthroughDenied(botDisabled, c));
         // 文件发现按有效会话 CLI 解析；跨 CLI（冻结 ≠ 当前配置）时不套用当前配置的
         // cliPathOverride（它属于另一个 CLI）。Codex App 直接跳过发现。
         const adapterPathOverride = effectiveCliId === botCfg?.cliId ? botCfg?.cliPathOverride : undefined;
@@ -9489,7 +9494,7 @@ export async function handleCommand(
           : [];
         const mcpServers = listMcpServerNames(workingDir);
 
-        // ⑤ CLI 原生命令目录：由适配层探测 CLI 自报的命令表（oh-my-pi 走 ACP）。
+        // ④ CLI 原生命令目录：由适配层探测 CLI 自报的命令表（oh-my-pi 走 ACP）。
         // `--refresh` 现场重探一次；探测失败保留上一次缓存/内置兜底，展示口径与
         // resolvePassthroughCommands 一致（剔除 adapter 排除项与 bot 禁用项）。
         const nativeRefresh = /(?:^|\s)--refresh(?:\s|$)/.test(message.content ?? '');
@@ -9502,7 +9507,7 @@ export async function handleCommand(
         }
         const nativeAllowed = !noPassthrough && nativePassthroughEnabled(larkAppId ?? ds?.larkAppId);
         const nativeNames = nativeAllowed
-          ? nativePassthroughCommands(effectiveCliId, nativeHints).filter(c => !adapterExcluded.has(c) && !botDisabled.has(c))
+          ? nativePassthroughCommands(effectiveCliId, nativeHints).filter(c => !adapterExcluded.has(c) && !isPassthroughDenied(botDisabled, c))
           : [];
         const nativeCatalog = nativeAllowed ? readNativeCommandCatalog(effectiveCliId, nativeHints) : undefined;
 
