@@ -41,6 +41,10 @@ export interface NativeCatalogProbeHints {
   /** Bot `cliPathOverride`, raw; the probe resolves it like the adapter does. */
   readonly bin?: string;
   readonly env?: NodeJS.ProcessEnv;
+  /** Extra identity for the cache slot only (never passed to the probe): config
+   *  that changes the advertised surface but not the spawn env, e.g. the bot's
+   *  `envUnset` list. Equal scope = the same command surface. */
+  readonly scope?: string;
 }
 
 export interface NativeCommandCatalog {
@@ -70,7 +74,7 @@ const inflight = new Map<string, Promise<NativeCommandCatalog | undefined>>();
 const lastAttemptAt = new Map<string, number>();
 /** Slot → probe target (CLI id + its binary hint), so a refresh re-probes the
  *  binary the slot *is*, never one borrowed from a later caller. */
-const slotTargets = new Map<string, { cliId: string; bin?: string; envHint?: string }>();
+const slotTargets = new Map<string, { cliId: string; bin?: string; hintKey?: string }>();
 /** Last env seen per slot: a background refresh must use the env the talking
  *  bot's sessions actually run (`PATH`, profiles), not the daemon's defaults. */
 const slotEnv = new Map<string, NodeJS.ProcessEnv>();
@@ -111,8 +115,8 @@ export function nativeCommandProbeCliIds(): readonly string[] {
   return Object.keys(NATIVE_COMMAND_PROBES);
 }
 
-function hintHash(binHint: string): string {
-  return createHash('sha256').update(binHint).digest('hex').slice(0, 8);
+function hintHash(value: string): string {
+  return createHash('sha256').update(value).digest('hex').slice(0, 8);
 }
 
 /** `env` object → short hash, memoized: env selects the CLI profile, which
@@ -120,16 +124,27 @@ function hintHash(binHint: string): string {
  *  identity — but the values may hold tokens and must never be persisted. */
 const envHashes = new WeakMap<NodeJS.ProcessEnv, string>();
 
-function envHash(env: NodeJS.ProcessEnv | undefined): string | undefined {
-  if (!env) return undefined;
-  const cached = envHashes.get(env);
-  if (cached) return cached;
-  const entries = Object.entries(env)
-    .filter((entry): entry is [string, string] => typeof entry[1] === 'string')
-    .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
-  const hash = hintHash(JSON.stringify(entries));
-  envHashes.set(env, hash);
-  return hash;
+/**
+ * Identity of a slot beyond `cliId`+`bin`: the env *content* hash (never the
+ * values) plus the caller's opaque `scope`. Two bots that resolve to the same
+ * key are guaranteed to advertise the same command surface.
+ */
+function hintKey(hints: NativeCatalogProbeHints | undefined, env?: NodeJS.ProcessEnv): string | undefined {
+  const parts: string[] = [];
+  const envObj = env ?? hints?.env;
+  if (envObj) {
+    let hash = envHashes.get(envObj);
+    if (!hash) {
+      const entries = Object.entries(envObj)
+        .filter((entry): entry is [string, string] => typeof entry[1] === 'string')
+        .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+      hash = hintHash(JSON.stringify(entries));
+      envHashes.set(envObj, hash);
+    }
+    parts.push(`e${hash}`);
+  }
+  if (hints?.scope) parts.push(`s${hintHash(hints.scope)}`);
+  return parts.length ? parts.join('-') : undefined;
 }
 
 /**
@@ -140,21 +155,21 @@ function envHash(env: NodeJS.ProcessEnv | undefined): string | undefined {
  * the other's catalog and one bot can act on the other's names for a whole
  * refresh interval.
  */
-function catalogSlot(cliId: string, binHint: string | undefined, envHint?: string): string {
+function catalogSlot(cliId: string, binHint: string | undefined, key?: string): string {
   const base = binHint ? `${cliId}#${hintHash(binHint)}` : cliId;
-  return envHint ? `${base}@${envHint}` : base;
+  return key ? `${base}@${key}` : base;
 }
 
-/** Bind a slot to its binary+env identity (idempotent) and record the env the
+/** Bind a slot to its binary+identity hint (idempotent) and record the env the
  *  probe has to run under. */
 function registerSlot(
   slot: string,
   cliId: string,
   binHint: string | undefined,
-  envHint: string | undefined,
+  key: string | undefined,
   env?: NodeJS.ProcessEnv,
 ): void {
-  slotTargets.set(slot, { cliId, ...(binHint ? { bin: binHint } : {}), ...(envHint ? { envHint } : {}) });
+  slotTargets.set(slot, { cliId, ...(binHint ? { bin: binHint } : {}), ...(key ? { hintKey: key } : {}) });
   if (env) slotEnv.set(slot, env);
 }
 
@@ -162,27 +177,27 @@ function nativeCommandCacheDir(): string {
   return cacheDirOverride ?? join(resolveBotmuxDataDir(), 'native-commands');
 }
 
-function cachePath(cliId: string, binHint: string | undefined, envHint?: string): string {
+function cachePath(cliId: string, binHint: string | undefined, key?: string): string {
   const slug = cliId.replace(/[^a-z0-9._-]/gi, '_');
   const suffix = binHint ? `.${hintHash(binHint)}` : '';
-  const envSuffix = envHint ? `@${envHint}` : '';
-  return join(nativeCommandCacheDir(), `${slug}${suffix}${envSuffix}.json`);
+  const keySuffix = key ? `@${key}` : '';
+  return join(nativeCommandCacheDir(), `${slug}${suffix}${keySuffix}.json`);
 }
 
 function readCachedCatalog(
   cliId: string,
   binHint: string | undefined,
-  envHint: string | undefined,
+  key: string | undefined,
 ): NativeCommandCatalog | undefined {
   try {
-    const raw = JSON.parse(readFileSync(cachePath(cliId, binHint, envHint), 'utf8')) as Record<string, unknown>;
+    const raw = JSON.parse(readFileSync(cachePath(cliId, binHint, key), 'utf8')) as Record<string, unknown>;
     if (raw.schema !== CACHE_SCHEMA || raw.cliId !== cliId || !Array.isArray(raw.commands)) return undefined;
-    // A slot is per binary+env hint, so a file whose hint disagrees belongs to
-    // an older layout (or a hand-edited cache): treat it as a miss.
+    // A slot is per binary+identity hint, so a file whose hint disagrees belongs
+    // to an older layout (or a hand-edited cache): treat it as a miss.
     const storedHint = typeof raw.binHint === 'string' && raw.binHint ? raw.binHint : undefined;
     if ((storedHint ?? undefined) !== binHint) return undefined;
-    const storedEnvHint = typeof raw.envHint === 'string' && raw.envHint ? raw.envHint : undefined;
-    if (storedEnvHint !== envHint) return undefined;
+    const storedKey = typeof raw.hintKey === 'string' && raw.hintKey ? raw.hintKey : undefined;
+    if (storedKey !== key) return undefined;
     const commands = raw.commands.flatMap((entry): NativeSlashCommandSpec[] => {
       const record = typeof entry === 'object' && entry !== null ? entry as Record<string, unknown> : undefined;
       const name = typeof record?.name === 'string' ? record.name : '';
@@ -207,17 +222,17 @@ function readCachedCatalog(
   }
 }
 
-function writeCachedCatalog(catalog: NativeCommandCatalog, envHint: string | undefined): void {
+function writeCachedCatalog(catalog: NativeCommandCatalog, key: string | undefined): void {
   try {
     mkdirSync(nativeCommandCacheDir(), { recursive: true });
-    writeFileSync(cachePath(catalog.cliId, catalog.binHint, envHint), JSON.stringify({
+    writeFileSync(cachePath(catalog.cliId, catalog.binHint, key), JSON.stringify({
       schema: CACHE_SCHEMA,
       cliId: catalog.cliId,
       source: catalog.source,
       ...(catalog.version ? { version: catalog.version } : {}),
       ...(catalog.binHint ? { binHint: catalog.binHint } : {}),
       // Only the hash: env values can hold credentials.
-      ...(envHint ? { envHint } : {}),
+      ...(key ? { hintKey: key } : {}),
       probedAt: catalog.probedAt,
       commands: catalog.commands,
     }), { mode: 0o600 });
@@ -242,18 +257,18 @@ export function readNativeCommandCatalog(
 ): NativeCommandCatalog | undefined {
   if (!cliId) return undefined;
   const binHint = hints?.bin?.trim() || undefined;
-  const envHint = envHash(hints?.env);
-  const slot = catalogSlot(cliId, binHint, envHint);
+  const key = hintKey(hints);
+  const slot = catalogSlot(cliId, binHint, key);
   // Remember the env per slot so a background refresh re-probes the
   // environment of the bot that is actually talking.
-  registerSlot(slot, cliId, binHint, envHint, hints?.env);
+  registerSlot(slot, cliId, binHint, key, hints?.env);
   const cached = memory.get(slot);
   if (cached) {
     if (isStale(cached)) scheduleRefresh(slot);
     return cached;
   }
   const names = nativeCommandFallback(cliId);
-  const loaded: NativeCommandCatalog | undefined = readCachedCatalog(cliId, binHint, envHint)
+  const loaded: NativeCommandCatalog | undefined = readCachedCatalog(cliId, binHint, key)
     ?? (names && names.length > 0
       ? {
         cliId,
@@ -316,7 +331,7 @@ async function refreshSlot(slot: string): Promise<NativeCommandCatalog | undefin
         commands: result.commands,
       };
       memory.set(slot, catalog);
-      writeCachedCatalog(catalog, target.envHint);
+      writeCachedCatalog(catalog, target.hintKey);
       return catalog;
     } catch {
       return memory.get(slot);
@@ -334,9 +349,9 @@ export async function refreshNativeCommandCatalog(
   options: NativeCatalogProbeHints = {},
 ): Promise<NativeCommandCatalog | undefined> {
   const binHint = options.bin?.trim() || undefined;
-  const envHint = envHash(options.env);
-  const slot = catalogSlot(cliId, binHint, envHint);
-  registerSlot(slot, cliId, binHint, envHint, options.env);
+  const key = hintKey(options);
+  const slot = catalogSlot(cliId, binHint, key);
+  registerSlot(slot, cliId, binHint, key, options.env);
   return await refreshSlot(slot);
 }
 
@@ -367,7 +382,7 @@ export async function warmNativeCommandCatalogs(
       ...(bot.cliPathOverride ? { bin: bot.cliPathOverride } : {}),
       ...(bot.env ? { env: bot.env } : {}),
     };
-    const slot = catalogSlot(cliId, hints.bin?.trim() || undefined, envHash(hints.env));
+    const slot = catalogSlot(cliId, hints.bin?.trim() || undefined, hintKey(hints, hints.env));
     if (seen.has(slot)) continue;
     seen.add(slot);
     const catalog = readNativeCommandCatalog(cliId, hints);

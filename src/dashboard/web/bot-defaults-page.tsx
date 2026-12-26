@@ -15592,7 +15592,10 @@ export function SlashCommandPermissionsSection(props: { supportsNative?:boolean;
   const [disabledError, setDisabledError] = useState('');
   const disabledHelpId = useId();
   const disabledTags = parseDisabledPassthroughCommandsInput(disabledPassthrough);
-  const disabledTagSet = new Set(disabledTags);
+  // Wildcard-aware: `/skill:*` in the disabled list strikes through every
+  // `skill:*` chip, exactly like the router denies them.
+  const isDisabledByList = (command: string) =>
+    disabledTags.some(entry => entry.endsWith('*') ? command.startsWith(entry.slice(0, -1)) : entry === command);
   const [canTalk, setCanTalk] = useState(typeof props.bot.canTalkDaemonCommands === 'string' ? props.bot.canTalkDaemonCommands : '');
   const [bareRename, setBareRename] = useState(props.bot.bareRenamePassthrough === true);
   const [status, setStatus] = useState<StatusMessage>(null);
@@ -15733,8 +15736,8 @@ export function SlashCommandPermissionsSection(props: { supportsNative?:boolean;
               {props.bot.defaultPassthroughCommands.map(command => (
                 <code
                   key={command}
-                  data-disabled-default={disabledTagSet.has(command) ? 'true' : undefined}
-                  style={disabledTagSet.has(command) ? { textDecoration: 'line-through', opacity: 0.55 } : undefined}
+                  data-disabled-default={isDisabledByList(command) ? 'true' : undefined}
+                  style={isDisabledByList(command) ? { textDecoration: 'line-through', opacity: 0.55 } : undefined}
                 >{command}</code>
               ))}
             </div>

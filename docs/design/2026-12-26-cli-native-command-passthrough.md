@@ -52,9 +52,10 @@ omp acp ──initialize──▶ agentInfo.version
   （`cliId === bot.config.cliId`）：会话冻在别的 CLI 上时按 `sessionCliPathOverride`
   同一口径丢弃 override，绝不拿 codex 的二进制配着 ACP 参数去探 oh-my-pi。
   缓存**按 CLI + 二进制 + env 哈希分槽**
-  （`<cliId>[.<binHash8>][@<envHash8>].json`，内存、磁盘、单飞、退避全按槽；env 只落
-  哈希、绝不落值），override 或 profile 不同的 bot 各探各的，永不复用对方的名单；
-  两者都没有的 bot 用无后缀槽。
+  （`<cliId>[.<binHash8>][@<e…-s…>].json`，内存、磁盘、单飞、退避全按槽；env 与
+  `envUnset` 只落哈希、绝不落值，`envUnset` 仅参与槽身份不进探测环境），override 或
+  profile 不同的 bot 各探各的，永不复用对方的名单；都没有的 bot 用无后缀槽。
+  `--refresh` 与卡片展示用同一份 hint，冻结在别的 CLI 时不会刷到一个没人读的槽。
 
 ## 3. 本地命令分类（不产生回复的必须能落账）
 

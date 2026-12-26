@@ -166,6 +166,7 @@ import { repinSessionWorkingDir } from '../../core/session-cwd.js';
 import { answerRestartWithoutWorkingDir, missingStartDir, reclaimUnstartedOpening, recoveryCardForm, workingDirRecoveryPending } from '../../core/working-dir-recovery.js';
 import { withCodexAppContext } from '../../utils/codex-app-context.js';
 import { configWriteFailureText, createSlashGroup, handleCommand, resolveBotDisabledPassthroughCommands, slashGroupReceiptText } from '../../core/command-handler.js';
+import { isPassthroughDenied } from '../../core/passthrough-commands.js';
 import {
   GROUP_CREATE_DIR_ACTION,
   GROUP_CREATE_MODE_ACTION,
@@ -6685,13 +6686,14 @@ export async function handleCardAction(input: unknown, deps: CardHandlerDeps, la
         || !cliSupportsSessionModelAction(cliId, { dshRuntime: getBot(ds.larkAppId).config.dshRuntime })) {
         return rejectPick('card.reply_actions.model_unsupported');
       }
-      // A bot-level `disabledPassthroughCommands: ['/model']` is authoritative
-      // for the whole model-change family. The reply-card picker otherwise
+      // A bot-level `disabledPassthroughCommands: ['/model']` (or a wildcard
+      // like `/model*`, same predicate as routing) is authoritative for the
+      // whole model-change family. The reply-card picker otherwise
       // writes the model pin and restarts the session to apply the model via
       // launch config even when the `/model <slug>` delivery is blocked, which
       // would bypass the blacklist and show contradictory feedback. Refuse
       // before any pin/delivery/restart side effect.
-      if (resolveBotDisabledPassthroughCommands(ds.larkAppId).has('/model')) {
+      if (isPassthroughDenied([...resolveBotDisabledPassthroughCommands(ds.larkAppId)], '/model')) {
         return rejectPick('card.reply_actions.model_disabled_passthrough');
       }
       const pinError = validateModelPin({ model: slug }, { cliId, backendType: ds.session.backendType });

@@ -59,18 +59,18 @@ afterEach(() => {
   rmSync(cacheDir, { recursive: true, force: true });
 });
 
-function slotFile(cliId: string, binHint?: string, envHint?: string): string {
+function slotFile(cliId: string, binHint?: string, key?: string): string {
   const hash = (v: string) => createHash('sha256').update(v).digest('hex').slice(0, 8);
   const bin = binHint ? `.${hash(binHint)}` : '';
-  const env = envHint ? `@${envHint}` : '';
-  return join(cacheDir, `${cliId}${bin}${env}.json`);
+  const suffix = key ? `@${key}` : '';
+  return join(cacheDir, `${cliId}${bin}${suffix}.json`);
 }
 
 function writeCatalog(cliId: string, payload: Record<string, unknown>): void {
   mkdirSync(cacheDir, { recursive: true });
   const binHint = typeof payload.binHint === 'string' ? payload.binHint : undefined;
-  const envHint = typeof payload.envHint === 'string' ? payload.envHint : undefined;
-  writeFileSync(slotFile(cliId, binHint, envHint), JSON.stringify({ schema: 2, cliId, ...payload }));
+  const key = typeof payload.hintKey === 'string' ? payload.hintKey : undefined;
+  writeFileSync(slotFile(cliId, binHint, key), JSON.stringify({ schema: 2, cliId, ...payload }));
 }
 
 /** A probe stub that records the options it was called with. */
@@ -250,6 +250,20 @@ describe('probe wiring: hints, single-flight, background refresh', () => {
     expect(stub.calls[1]?.bin).toBeUndefined();
   });
 
+  it('treats an opaque scope (envUnset) as part of the slot identity', async () => {
+    // `envUnset` changes which vars the CLI inherits → can change the surface,
+    // but it is identity only: the probe must not receive it.
+    const stub = stubProbe({ commands: [{ name: 'share' }] });
+    __testOnly_configureNativeProbe('oh-my-pi', stub.probe);
+    __testOnly_enableBackgroundRefresh(true);
+    readNativeCommandCatalog('oh-my-pi', { scope: '["A"]' });
+    readNativeCommandCatalog('oh-my-pi', { scope: '["B"]' });
+    await vi.waitFor(() => expect(stub.calls).toHaveLength(2));
+    for (const call of stub.calls) {
+      expect(Object.keys(call).sort()).toEqual(['env', 'bin'].filter(k => k in call));
+    }
+  });
+
   it('never applies the bot override to a session frozen on another CLI', async () => {
     // Bot config: codex + a codex binary override. A session frozen on
     // `oh-my-pi` must probe the real `omp`, never spawn /opt/codex with ACP
@@ -284,7 +298,7 @@ describe('probe wiring: hints, single-flight, background refresh', () => {
     expect(files).toHaveLength(2);
     for (const f of files) {
       const raw = readFileSync(join(cacheDir, f), 'utf8');
-      expect(raw).toContain('"envHint"');
+      expect(raw).toContain('"hintKey"');
       expect(raw).not.toContain('/tmp/a');
       expect(raw).not.toContain('/tmp/b');
     }

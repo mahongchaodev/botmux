@@ -463,8 +463,15 @@ function nativeCatalogHints(cliId: string | undefined, larkAppId: string | undef
     const ownCli = cfg.cliId ?? 'claude-code';
     if (cliId !== ownCli) return undefined;
     const bin = cfg.cliPathOverride?.trim();
-    if (!bin && !cfg.env) return undefined;
-    return { ...(bin ? { bin } : {}), ...(cfg.env ? { env: cfg.env } : {}) };
+    // `envUnset` changes which vars the CLI inherits, so it can change the
+    // advertised surface too; it is slot identity only (the probe never unsets).
+    const unset = Array.isArray(cfg.envUnset) && cfg.envUnset.length > 0 ? JSON.stringify(cfg.envUnset) : undefined;
+    if (!bin && !cfg.env && !unset) return undefined;
+    return {
+      ...(bin ? { bin } : {}),
+      ...(cfg.env ? { env: cfg.env } : {}),
+      ...(unset ? { scope: unset } : {}),
+    };
   } catch {
     return undefined;
   }
@@ -9509,10 +9516,9 @@ export async function handleCommand(
         const nativeRefresh = /(?:^|\s)--refresh(?:\s|$)/.test(message.content ?? '');
         const nativeHints = nativeCatalogHints(effectiveCliId, larkAppId ?? ds?.larkAppId);
         if (!noPassthrough && nativeRefresh) {
-          await refreshNativeCommandCatalog(effectiveCliId, {
-            ...(adapterPathOverride ? { bin: adapterPathOverride } : {}),
-            ...(botCfg?.env ? { env: botCfg.env } : {}),
-          });
+          // Refresh the exact slot the card below reads: same hints, so a
+          // frozen-on-another-CLI session cannot refresh a slot nobody displays.
+          await refreshNativeCommandCatalog(effectiveCliId, nativeHints ?? {});
         }
         const nativeAllowed = !noPassthrough && nativePassthroughEnabled(larkAppId ?? ds?.larkAppId);
         const nativeNames = nativeAllowed
