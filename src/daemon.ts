@@ -944,7 +944,7 @@ import {
   type ResolveSubtopicHandoffDeps,
 } from './services/subtopic-mentionless-handoff.js';
 import { loadFrozenCards, saveFrozenCards } from './services/frozen-card-store.js';
-import { resolvePassthroughCommands, resolveAdapterDefaultPassthroughCommands, resolveBotDisabledPassthroughCommands, classifyBlockedPassthroughCommand, classifyBlockedLeadingInvocation, classifyPassthroughRequiresArgs, formatBlockedPassthroughReply, cancelQueuedForks, drainQueuedForks, isPendingForkTopic, handleCommand, reconcileRetiredEffortTaskInput, handleCardCommand, handleCotCommand, handleTermLinkCommand } from './core/command-handler.js';
+import { resolvePassthroughCommands, resolveRoutingPassthroughCommands, resolveAdapterDefaultPassthroughCommands, resolveBotDisabledPassthroughCommands, classifyBlockedPassthroughCommand, classifyBlockedLeadingInvocation, classifyPassthroughRequiresArgs, formatBlockedPassthroughReply, cancelQueuedForks, drainQueuedForks, isPendingForkTopic, handleCommand, reconcileRetiredEffortTaskInput, handleCardCommand, handleCotCommand, handleTermLinkCommand } from './core/command-handler.js';
 import { cardCommandQueueEdges } from './core/card-command-queue.js';
 import { claudeAdvisorEdges } from './core/claude-advisor-apply.js';
 import { resolveSessionEnv } from './core/session-env-resolve.js';
@@ -32878,7 +32878,7 @@ async function executeNewTopicSlash(slash: NewTopicSlashContext): Promise<boolea
     text: cmdContent,
     context: 'new-topic',
     phase: 'none',
-    passthrough: resolvePassthroughCommands(larkAppId, botCfg.cliId, true, openingTransport),
+    passthrough: resolveRoutingPassthroughCommands(larkAppId, botCfg.cliId, openingTransport, ctx.commandTrigger?.cmd),
     coldStartPassthrough: coldStartPassthroughCommands(larkAppId, botCfg.cliId),
     senderIsBot: senderIsBotForSlashGate,
     acceptSlashFromBots: botAcceptsSlashFromBots(larkAppId),
@@ -37597,7 +37597,7 @@ async function executeThreadSlash(slash: ThreadSlashContext): Promise<boolean> {
       phase: deriveSessionPhase(existingDs),
       sessionIsCommandScratch: !!existingDs && isResumeRecoveryPlaceholder(existingDs),
       sessionHasBackendState: existingDs?.session.remoteBackendState !== undefined,
-      passthrough: resolvePassthroughCommands(larkAppId, passthroughCliId, true, passthroughTransport),
+      passthrough: resolveRoutingPassthroughCommands(larkAppId, passthroughCliId, passthroughTransport, ctx.commandTrigger?.cmd),
       coldStartPassthrough: coldStartPassthroughCommands(larkAppId, passthroughCliId),
       senderIsBot: isBotSenderType || isForeignBotSender,
       acceptSlashFromBots: botAcceptsSlashFromBots(larkAppId),

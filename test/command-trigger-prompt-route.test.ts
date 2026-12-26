@@ -12,6 +12,9 @@
  * Run:  npx vitest run test/command-trigger-prompt-route.test.ts
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 const mocks = vi.hoisted(() => {
   process.env.SESSION_DATA_DIR = `${process.env.TMPDIR ?? '/tmp'}/botmux-command-trigger-route-${process.pid}`;
@@ -231,6 +234,35 @@ describe('handleNewTopic — 免@ 斜杠命令的 prompt 模板', () => {
     expect(mocks.created[0].title).toBe('/clear');
   });
 
+  // 触发词恰好是 CLI 自报的原生命令（`/todo` 在 oh-my-pi 的目录里）：保留判定用的
+  // 是静态集合（所以配置保存得下来、触发也命中），但本回合的路由必须把该词让给触发
+  // 模板 —— 否则命令车道按「透传」认领它，模板被丢掉，群里未 @ 就跑了一条原生命令。
+  it('触发词是 CLI 原生命令时仍走模板，不被透传车道抢走', async () => {
+    const native = await import('../src/adapters/cli/native-commands.js');
+    const cacheDir = mkdtempSync(join(tmpdir(), 'botmux-trigger-native-'));
+    native.__testOnly_configureNativeCommandCache(cacheDir);
+    native.__testOnly_configureNativeProbe('oh-my-pi', {
+      probe: async () => ({ commands: [{ name: 'todo' }] }),
+    });
+    const bot = getBot(APP);
+    const previousCli = bot.config.cliId;
+    bot.config.cliId = 'oh-my-pi';
+    try {
+      await native.refreshNativeCommandCatalog('oh-my-pi', {});
+      await handleNewTopic(
+        makeEventData('om_native_trigger', '/todo 整理今天的清单'),
+        makeCtx('om_native_trigger', { cmd: '/todo', prompt: '按模板处理：{args}', args: '整理今天的清单' }),
+      );
+      expect(mocks.created[0].title).toBe('按模板处理：整理今天的清单');
+      expect(cliInput()).toContain('按模板处理：整理今天的清单');
+    } finally {
+      native.__testOnly_configureNativeProbe('oh-my-pi', undefined);
+      native.__testOnly_configureNativeCommandCache(undefined);
+      rmSync(cacheDir, { recursive: true, force: true });
+      bot.config.cliId = previousCli;
+    }
+  });
+
   it('{args} 打头的模板不让用户参数触发 /t 另起话题', async () => {
     await handleNewTopic(
       makeEventData('om_inject_2', '/solve /t 新话题'),
@@ -425,6 +457,33 @@ describe('handleThreadReply — 免@ 命令投进已有会话', () => {
     await handleThreadReply(event, threadCtx('om_direct'));
     expect(sentText(send)).toContain('original question');
     expect(sentText(send).includes('botmux quoted om_quote')).toBe(!cloud);
+  });
+
+  // 同一条让词规则在续聊车道也要成立：否则触发词是原生命令时，`/todo` 会被当
+  // 透传直接喂给 CLI，模板同样落空。
+  it('触发词是 CLI 原生命令时，续聊也喂模板而不是原生命令', async () => {
+    const send = vi.fn();
+    const ds = seedLiveChatSession(send);
+    const native = await import('../src/adapters/cli/native-commands.js');
+    const cacheDir = mkdtempSync(join(tmpdir(), 'botmux-trigger-native-thread-'));
+    native.__testOnly_configureNativeCommandCache(cacheDir);
+    native.__testOnly_configureNativeProbe('oh-my-pi', {
+      probe: async () => ({ commands: [{ name: 'todo' }] }),
+    });
+    try {
+      await native.refreshNativeCommandCatalog('oh-my-pi', {});
+      ds.session.cliId = 'oh-my-pi';
+      await handleThreadReply(
+        makeEventData('om_thread_native', '/todo 整理今天的清单'),
+        threadCtx('om_thread_native', { cmd: '/todo', prompt: '按模板处理：{args}', args: '整理今天的清单' }),
+      );
+      expect(sentText(send)).toContain('按模板处理：整理今天的清单');
+      expect(sentText(send)).not.toContain('/todo 整理今天的清单');
+    } finally {
+      native.__testOnly_configureNativeProbe('oh-my-pi', undefined);
+      native.__testOnly_configureNativeCommandCache(undefined);
+      rmSync(cacheDir, { recursive: true, force: true });
+    }
   });
 
   it('把模板渲染结果喂进已有会话，且不新建会话', async () => {

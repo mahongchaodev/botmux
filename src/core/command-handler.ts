@@ -518,6 +518,33 @@ export function resolveReservedPassthroughCommands(
   return resolvePassthroughCommands(larkAppId, cliIdOverride, true, transport, false);
 }
 
+/**
+ * Passthrough set for one routing decision. Same as
+ * {@link resolvePassthroughCommands}, minus the word a no-@ command trigger
+ * fired on.
+ *
+ * The command lane (`cmdContent`) deliberately keeps the raw trigger text —
+ * only the template replaces the injected body — so without this subtraction a
+ * trigger whose name the CLI catalog happens to serve would be admitted by the
+ * static reservation check and then *hijacked* by the passthrough lane: the
+ * template is dropped and the CLI's own `/commit` / `/init` runs unmentioned in
+ * the group's session. Routing therefore yields the word to the trigger it just
+ * matched.
+ */
+export function resolveRoutingPassthroughCommands(
+  larkAppId: string | undefined,
+  cliIdOverride: string | undefined,
+  transport: 'terminal' | 'acp' | undefined,
+  triggerCmd: string | undefined,
+): Set<string> {
+  const set = resolvePassthroughCommands(larkAppId, cliIdOverride, true, transport);
+  if (triggerCmd) {
+    const normalized = normalizePassthroughCommand(triggerCmd);
+    if (normalized) set.delete(normalized);
+  }
+  return set;
+}
+
 export function resolvePassthroughCommands(
   larkAppId?: string,
   cliIdOverride?: string,
