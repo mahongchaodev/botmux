@@ -83,7 +83,7 @@ import { handleDashboardCommand } from './dashboard-command/index.js';
 import { handleProjectGroupRoles } from './dashboard-command/groups.js';
 import { handleGroupSessionsCommand } from './group-sessions-command.js';
 import { ALL_CLI_IDS, cliAliasesSelecting, createCliAdapterSync, resolveCliName } from '../adapters/cli/registry.js';
-import { nativePassthroughCommands, readNativeCommandCatalog, refreshNativeCommandCatalog, type NativeCatalogProbeHints } from '../adapters/cli/native-commands.js';
+import { nativeCatalogScope, nativePassthroughCommands, readNativeCommandCatalog, refreshNativeCommandCatalog, type NativeCatalogProbeHints } from '../adapters/cli/native-commands.js';
 import type { CliId, ResumableSession } from '../adapters/cli/types.js';
 import { resolveCliRuntime, runtimeInstallationKey } from '../adapters/cli/runtime.js';
 import { cliSelectionSnapshot, sessionCliPathOverride } from './cli-selection-snapshot.js';
@@ -465,7 +465,7 @@ function nativeCatalogHints(cliId: string | undefined, larkAppId: string | undef
     const bin = cfg.cliPathOverride?.trim();
     // `envUnset` changes which vars the CLI inherits, so it can change the
     // advertised surface too; it is slot identity only (the probe never unsets).
-    const unset = Array.isArray(cfg.envUnset) && cfg.envUnset.length > 0 ? JSON.stringify(cfg.envUnset) : undefined;
+    const unset = nativeCatalogScope(cfg.envUnset);
     if (!bin && !cfg.env && !unset) return undefined;
     return {
       ...(bin ? { bin } : {}),

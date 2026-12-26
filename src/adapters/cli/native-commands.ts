@@ -119,6 +119,17 @@ function hintHash(value: string): string {
   return createHash('sha256').update(value).digest('hex').slice(0, 8);
 }
 
+/**
+ * Slot `scope` for a bot: config that can change the advertised command surface
+ * without changing the spawn env (`envUnset` decides which vars the CLI
+ * inherits). Stable across restarts because `envUnset` is normalized+sorted, so
+ * it is safe to use as cache identity. Shared with the daemon's startup warm so
+ * both compute the same slot.
+ */
+export function nativeCatalogScope(envUnset: readonly string[] | undefined): string | undefined {
+  return Array.isArray(envUnset) && envUnset.length > 0 ? JSON.stringify(envUnset) : undefined;
+}
+
 /** `env` object → short hash, memoized: env selects the CLI profile, which
  *  selects the advertised `skill:*` surface, so it is part of a slot's
  *  identity — but the values may hold tokens and must never be persisted. */
@@ -129,9 +140,9 @@ const envHashes = new WeakMap<NodeJS.ProcessEnv, string>();
  * values) plus the caller's opaque `scope`. Two bots that resolve to the same
  * key are guaranteed to advertise the same command surface.
  */
-function hintKey(hints: NativeCatalogProbeHints | undefined, env?: NodeJS.ProcessEnv): string | undefined {
+function hintKey(hints: NativeCatalogProbeHints | undefined): string | undefined {
   const parts: string[] = [];
-  const envObj = env ?? hints?.env;
+  const envObj = hints?.env;
   if (envObj) {
     let hash = envHashes.get(envObj);
     if (!hash) {
@@ -371,7 +382,13 @@ function scheduleRefresh(slot: string): void {
  * (e.g. the plugin shadow audit).
  */
 export async function warmNativeCommandCatalogs(
-  bots: readonly { cliId?: string; cliPathOverride?: string; env?: NodeJS.ProcessEnv }[],
+  bots: readonly {
+    cliId?: string;
+    cliPathOverride?: string;
+    env?: NodeJS.ProcessEnv;
+    /** See {@link nativeCatalogScope}: same slot identity as the read path. */
+    scope?: string;
+  }[],
 ): Promise<void> {
   const seen = new Set<string>();
   const pending: Promise<unknown>[] = [];
@@ -381,8 +398,9 @@ export async function warmNativeCommandCatalogs(
     const hints: NativeCatalogProbeHints = {
       ...(bot.cliPathOverride ? { bin: bot.cliPathOverride } : {}),
       ...(bot.env ? { env: bot.env } : {}),
+      ...(bot.scope ? { scope: bot.scope } : {}),
     };
-    const slot = catalogSlot(cliId, hints.bin?.trim() || undefined, hintKey(hints, hints.env));
+    const slot = catalogSlot(cliId, hints.bin?.trim() || undefined, hintKey(hints));
     if (seen.has(slot)) continue;
     seen.add(slot);
     const catalog = readNativeCommandCatalog(cliId, hints);

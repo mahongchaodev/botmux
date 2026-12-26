@@ -781,7 +781,7 @@ import {
 import { notePromptCacheKeepaliveTurnStarted, runPromptCacheKeepaliveSweep, statuslineContextTokens } from './core/prompt-cache-keepalive.js';
 import { IDLE_AUTO_COMPACT_DEFAULT_MINUTES, idleAutoCompactNoticeAllowed, invalidateIdleAutoCompactRetryForTurn, followIdleAutoCompactDefault, noteIdleAutoCompactTurnStarted, runIdleAutoCompactSweep, type IdleAutoCompactNotice, type IdleAutoCompactRefusalReason } from './core/idle-auto-compact.js';
 import { isLocalCliCommandFor, isOutputOnlyCliCommandFor } from './core/cli-local-commands.js';
-import { warmNativeCommandCatalogs } from './adapters/cli/native-commands.js';
+import { nativeCatalogScope, warmNativeCommandCatalogs } from './adapters/cli/native-commands.js';
 import { resolveIdleAutoCompactPolicy, type IdleAutoCompactConfig, type ResolvedIdleAutoCompactPolicy } from './services/idle-auto-compact-policy.js';
 import { ensureServerThenReapOrphanTmuxServers, orphanTmuxReaperEnabled, reaperCandidateSocketNames } from './core/orphan-tmux-reaper.js';
 import { runPeriodicOrphanSessionSweep, loadRichProcsLinux, enumerateThreadLockHolders, enumerateOrphanPanes, readProcEnviron } from './core/orphan-session-reaper.js';
@@ -43385,11 +43385,17 @@ export async function startDaemon(botIndex?: number): Promise<void> {
   // The plugin shadow audit runs *after* the probes land: it must judge the set
   // that will actually be served, not just the bundled fallback (a probed
   // `/skill:*` family or a new CLI release can shadow a plugin name).
-  void warmNativeCommandCatalogs(getAllBots().map(bot => ({
-    cliId: bot.config.cliId,
-    ...(bot.config.cliPathOverride ? { cliPathOverride: bot.config.cliPathOverride } : {}),
-    ...(bot.config.env ? { env: bot.config.env } : {}),
-  }))).then(() => {
+  void warmNativeCommandCatalogs(getAllBots().map(bot => {
+    // Same slot identity the read path computes (`nativeCatalogHints`): a bot
+    // with `envUnset` warms the scoped slot, not the bare one nobody reads.
+    const scope = nativeCatalogScope(bot.config.envUnset);
+    return {
+      cliId: bot.config.cliId,
+      ...(bot.config.cliPathOverride ? { cliPathOverride: bot.config.cliPathOverride } : {}),
+      ...(bot.config.env ? { env: bot.config.env } : {}),
+      ...(scope ? { scope } : {}),
+    };
+  })).then(() => {
     try { warnPluginCommandsShadowedByPassthrough(cfg.larkAppId); } catch { /* audit only */ }
   }).catch(() => { /* a catalog probe must never fail startup */ });
   // The descriptor was intentionally published before restore so offline CLI

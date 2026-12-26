@@ -138,7 +138,7 @@ import { AutoWorktreeFailClosedError } from '../../services/default-worktree.js'
 import { attachedWorktreePaths, scrubWorktreeCardForAudience, scrubWorktreeNoticeText, worktreeNoticeRedacted } from '../../services/worktree-notice-privacy.js';
 import { loadFrozenCards, saveFrozenCards } from '../../services/frozen-card-store.js';
 import { resumeSuccessMessage } from '../../core/resume-result-message.js';
-import { cliSupportsCompactAction, cliSupportsSessionModelAction } from '../../core/passthrough-commands.js';
+import { cliSupportsCompactAction, cliSupportsSessionModelAction, isPassthroughDenied } from '../../core/passthrough-commands.js';
 import { coordinationModeIsPrimary } from '../../services/durable-coordination-runtime.js';
 import { buildFailedPromptEditCard, failedPromptCanRetry, FAILED_PROMPT_FIELD, FAILED_IMAGE_FIELD, MAX_FAILED_PROMPT_CHARS } from './failed-prompt-card.js';
 import { editFailedPrompt } from '../../services/failed-prompt-edit.js';
@@ -166,7 +166,6 @@ import { repinSessionWorkingDir } from '../../core/session-cwd.js';
 import { answerRestartWithoutWorkingDir, missingStartDir, reclaimUnstartedOpening, recoveryCardForm, workingDirRecoveryPending } from '../../core/working-dir-recovery.js';
 import { withCodexAppContext } from '../../utils/codex-app-context.js';
 import { configWriteFailureText, createSlashGroup, handleCommand, resolveBotDisabledPassthroughCommands, slashGroupReceiptText } from '../../core/command-handler.js';
-import { isPassthroughDenied } from '../../core/passthrough-commands.js';
 import {
   GROUP_CREATE_DIR_ACTION,
   GROUP_CREATE_MODE_ACTION,

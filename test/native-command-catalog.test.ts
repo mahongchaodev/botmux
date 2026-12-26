@@ -16,6 +16,7 @@ import {
   __testOnly_configureNativeCommandCache,
   __testOnly_configureNativeProbe,
   __testOnly_enableBackgroundRefresh,
+  nativeCatalogScope,
   nativeCommandProbeCliIds,
   nativePassthroughCommands,
   readNativeCommandCatalog,
@@ -262,6 +263,20 @@ describe('probe wiring: hints, single-flight, background refresh', () => {
     for (const call of stub.calls) {
       expect(Object.keys(call).sort()).toEqual(['env', 'bin'].filter(k => k in call));
     }
+  });
+
+  it('warms the same scoped slot the read path consults', async () => {
+    // Regression: warm used to ignore `scope`, so an envUnset bot warmed the
+    // bare slot, served the fallback table, and left the plugin shadow audit
+    // looking at a set nobody is served.
+    const stub = stubProbe({ commands: [{ name: 'share' }], version: '2.0.0' });
+    __testOnly_configureNativeProbe('oh-my-pi', stub.probe);
+    await warmNativeCommandCatalogs([{ cliId: 'oh-my-pi', scope: nativeCatalogScope(['FOO']) }]);
+    expect(stub.calls).toHaveLength(1);
+    expect(readNativeCommandCatalog('oh-my-pi', { scope: nativeCatalogScope(['FOO']) }))
+      .toMatchObject({ source: 'probe', version: '2.0.0' });
+    // The bare slot was never warmed: it still serves the bundled fallback.
+    expect(readNativeCommandCatalog('oh-my-pi')?.source).toBe('fallback');
   });
 
   it('never applies the bot override to a session frozen on another CLI', async () => {
