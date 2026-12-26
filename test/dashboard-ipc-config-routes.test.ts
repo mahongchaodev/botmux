@@ -99,6 +99,9 @@ const CASES: readonly Case[] = [
   ['/api/bot-disabled-passthrough', '{"disabledPassthroughCommands":"/usage /diff"}', 200, { ok: true, disabledPassthroughCommands: '/usage /diff' }, { disabledPassthroughCommands: ['/usage', '/diff'] }],
   ['/api/bot-disabled-passthrough', '{"disabledPassthroughCommands":"/Status, /Usage /Ultra Goal"}', 200, { ok: true, disabledPassthroughCommands: '/usage /ultra-goal' }, { disabledPassthroughCommands: ['/usage', '/ultra-goal'] }],
   ['/api/bot-disabled-passthrough', '{"disabledPassthroughCommands":""}', 200, { ok: true, disabledPassthroughCommands: '' }, { disabledPassthroughCommands: undefined }],
+  // Wildcard form: the write path must persist `/skill:*` verbatim (an
+  // exact-name parser would drop it, silently un-denying the whole family).
+  ['/api/bot-disabled-passthrough', '{"disabledPassthroughCommands":"/skill:* /usage"}', 200, { ok: true, disabledPassthroughCommands: '/skill:* /usage' }, { disabledPassthroughCommands: ['/skill:*', '/usage'] }],
   ['/api/bot-cantalk-daemon-commands', '{"canTalkDaemonCommands":"/status /clear"}', 200, { ok: true, canTalkDaemonCommands: '/status' }, { canTalkDaemonCommands: ['/status'] }],
   ['/api/bot-cantalk-daemon-commands', '{"canTalkDaemonCommands":"nonsense"}', 400, { ok: false, error: 'empty' }],
   ['/api/bot-launch-shell', '{"launchShell":"bash"}', 200, { ok: true, launchShell: 'bash' }, { launchShell: 'bash' }],

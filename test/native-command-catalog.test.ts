@@ -13,6 +13,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  __testOnly_cacheReadCount,
   __testOnly_configureNativeCommandCache,
   __testOnly_configureNativeProbe,
   __testOnly_enableBackgroundRefresh,
@@ -52,6 +53,8 @@ beforeEach(() => {
   __testOnly_resetPassthroughCapabilityCache();
   createSyncMock.mockReset();
   createSyncMock.mockReturnValue({ defaultPassthroughCommands: [] });
+  // A bot mock left installed by one case must never configure the next one.
+  getBotMock.mockReset();
 });
 
 afterEach(() => {
@@ -175,6 +178,28 @@ describe('native command catalog cache', () => {
     expect(readNativeCommandCatalog('oh-my-pi')?.probedAt).toBeGreaterThan(0);
   });
 
+  it('bounds the cached version and drops duplicate names', () => {
+    writeCatalog('oh-my-pi', {
+      source: 'probe', probedAt: Date.now(), version: 'v'.repeat(80),
+      commands: [{ name: 'share' }, { name: 'share' }, { name: 'todo' }],
+    });
+    const catalog = readNativeCommandCatalog('oh-my-pi');
+    // An over-long version is dropped (the card renders `—`), not truncated.
+    expect(catalog?.version).toBeUndefined();
+    // Duplicates would inflate the ④ header count and `/help`'s tally.
+    expect(catalog?.commands.map(c => c.name)).toEqual(['share', 'todo']);
+  });
+
+  it('treats a cache file with no usable commands as a miss', () => {
+    writeCatalog('oh-my-pi', {
+      source: 'probe', probedAt: Date.now(), commands: [{ name: 'x'.repeat(300) }],
+    });
+    // Nothing survives the bounds → the bundled table serves instead of an
+    // empty catalog that would silently drop `/share` from routing.
+    expect(readNativeCommandCatalog('oh-my-pi')).toMatchObject({ source: 'fallback' });
+    expect(nativePassthroughCommands('oh-my-pi')).toContain('/share');
+  });
+
   it('ignores a corrupt cache file instead of failing the hot path', () => {
     writeFileSync(join(cacheDir, 'oh-my-pi.json'), '{not json');
     expect(readNativeCommandCatalog('oh-my-pi')?.source).toBe('fallback');
@@ -184,6 +209,22 @@ describe('native command catalog cache', () => {
     expect(readNativeCommandCatalog('claude-code')).toBeUndefined();
     expect(nativePassthroughCommands('claude-code')).toEqual([]);
     expect(readNativeCommandCatalog(undefined)).toBeUndefined();
+  });
+
+  it('never touches the disk for a CLI that can have no entry', () => {
+    // Regression (perf): this runs for every inbound message of every
+    // non-oh-my-pi bot — a failing `readFileSync` plus the data-dir breadcrumb
+    // lookup per message is the cost the early return removes.
+    __testOnly_configureNativeCommandCache(cacheDir);
+    expect(__testOnly_cacheReadCount()).toBe(0);
+    for (let i = 0; i < 5; i += 1) {
+      nativePassthroughCommands('claude-code');
+      readNativeCommandCatalog('codex');
+    }
+    expect(__testOnly_cacheReadCount()).toBe(0);
+    // A CLI that can have an entry still reads it.
+    readNativeCommandCatalog('oh-my-pi');
+    expect(__testOnly_cacheReadCount()).toBe(1);
   });
 
   it('refresh is a no-op for CLIs without a probe', async () => {

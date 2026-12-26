@@ -591,6 +591,29 @@ describe('reply_model_pick action', () => {
     expect(deliver).not.toHaveBeenCalled();
   });
 
+  it('refuses the pick when a wildcard deny covers /model', async () => {
+    // `/model*` is the wildcard form the bot config accepts since the
+    // CLI-native catalog landed; an exact-name check would let the pick through
+    // and restart the session with a pin the router would never serve.
+    enableMenu('antigravity');
+    vi.mocked(getBot).mockReturnValue({
+      config: {
+        larkAppId: 'app_test', larkAppSecret: 'secret', cliId: 'antigravity', replyCardActions: true,
+        disabledPassthroughCommands: ['/model*'],
+      },
+      resolvedAllowedUsers: [],
+      botName: 'testbot',
+      botOpenId: 'ou_bot',
+    } as any);
+    const ds = makeDs({ sessionOverrides: { cliId: 'antigravity' } });
+    const deliver = vi.fn(async () => false);
+    const result = await handleCardAction(pickData('sonnet'), depsWith(ds, deliver), LARK_APP_ID);
+    expect(result.toast.type).toBe('warning');
+    expect(ds.session.modelPin?.model).toBeUndefined();
+    expect(deliver).not.toHaveBeenCalled();
+    expect(requestSessionRestartMock).not.toHaveBeenCalled();
+  });
+
   it('refuses the reply-card model pick before pin/delivery/restart when /model is disabled (R2 blocker 2)', async () => {
     enableMenu('antigravity');
     vi.mocked(getBot).mockReturnValue({

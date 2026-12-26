@@ -26,13 +26,11 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { resolveBotmuxDataDir } from '../../core/data-dir.js';
-import { MAX_SLASH_COMMAND_LENGTH, normalizePassthroughCommand, SLASH_COMMAND_SHAPE } from '../../core/passthrough-commands.js';
+import { MAX_CLI_VERSION_LENGTH, MAX_SLASH_COMMAND_LENGTH, normalizePassthroughCommand, SLASH_COMMAND_SHAPE } from '../../core/passthrough-commands.js';
 import { probeOmpNativeCommands, type NativeSlashCommandSpec } from './omp-native-commands.js';
 import { nativeCommandFallback } from './native-command-tables.js';
 
 const CACHE_SCHEMA = 2;
-/** Longest self-reported version kept from a cache file (rendered into the card). */
-const MAX_NATIVE_VERSION_LENGTH = 64;
 /** Largest timestamp `Date` can represent; anything above makes `toISOString` throw. */
 const MAX_DATE_MS = 8.64e15;
 const NATIVE_CATALOG_TTL_MS = 12 * 60 * 60_000;
@@ -91,6 +89,7 @@ let backgroundRefreshEnabled = !(process.env.VITEST || process.env.NODE_ENV === 
 /** Test seam: relocate the on-disk cache and drop every memo. */
 export function __testOnly_configureNativeCommandCache(dir?: string): void {
   cacheDirOverride = dir;
+  cacheReads = 0;
   memory.clear();
   inflight.clear();
   lastAttemptAt.clear();
@@ -102,6 +101,15 @@ export function __testOnly_configureNativeCommandCache(dir?: string): void {
 /** Test seam: let the production background-refresh path run under vitest. */
 export function __testOnly_enableBackgroundRefresh(enabled = true): void {
   backgroundRefreshEnabled = enabled;
+}
+
+let cacheReads = 0;
+
+/** Test seam: how many on-disk cache reads happened since the last reset.
+ *  Pins the hot-path contract (no `readFileSync` for a CLI that can never have
+ *  an entry) without mocking `node:fs`. */
+export function __testOnly_cacheReadCount(): number {
+  return cacheReads;
 }
 
 /** Test seam: substitute a CLI's probe (`undefined` restores the builtin). */
@@ -209,6 +217,7 @@ function readCachedCatalog(
   binHint: string | undefined,
   key: string | undefined,
 ): NativeCommandCatalog | undefined {
+  cacheReads += 1;
   try {
     const raw = JSON.parse(readFileSync(cachePath(cliId, binHint, key), 'utf8')) as Record<string, unknown>;
     if (raw.schema !== CACHE_SCHEMA || raw.cliId !== cliId || !Array.isArray(raw.commands)) return undefined;
@@ -218,12 +227,17 @@ function readCachedCatalog(
     if ((storedHint ?? undefined) !== binHint) return undefined;
     const storedKey = typeof raw.hintKey === 'string' && raw.hintKey ? raw.hintKey : undefined;
     if (storedKey !== key) return undefined;
+    const seen = new Set<string>();
     const commands = raw.commands.flatMap((entry): NativeSlashCommandSpec[] => {
       const record = typeof entry === 'object' && entry !== null ? entry as Record<string, unknown> : undefined;
       const name = typeof record?.name === 'string' ? record.name : '';
       // Bound the length like the parser does: a hostile/hand-edited entry must
       // not bloat the routing set or push the card past Feishu's size limit.
       if (name.length > MAX_SLASH_COMMAND_LENGTH || !SLASH_COMMAND_SHAPE.test(`/${name}`)) return [];
+      // Same dedupe as the parser: a hand-edited file must not inflate the ④
+      // header count or `/help`'s tally with repeats.
+      if (seen.has(name)) return [];
+      seen.add(name);
       // Same slices as `parseNativeCommandCatalog`: a hand-edited file must not
       // smuggle in a payload the parser would have trimmed.
       return [{
@@ -238,7 +252,7 @@ function readCachedCatalog(
       source: raw.source === 'probe' ? 'probe' : 'fallback',
       // Rendered into the card, so bound it here too (a hand-edited file can
       // carry an arbitrarily long string).
-      ...(typeof raw.version === 'string' && raw.version.length <= MAX_NATIVE_VERSION_LENGTH
+      ...(typeof raw.version === 'string' && raw.version.length <= MAX_CLI_VERSION_LENGTH
         ? { version: raw.version }
         : {}),
       ...(storedHint ? { binHint: storedHint } : {}),

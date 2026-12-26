@@ -159,19 +159,29 @@ function deliverPassthrough(
   h: ReturnType<typeof harness>,
   messageId: string,
   turnId?: string,
-  seams: { local?: boolean; outputOnly?: boolean; reply?: ReturnType<typeof vi.fn> } = {},
+  seams: {
+    local?: boolean; outputOnly?: boolean; reply?: ReturnType<typeof vi.fn>;
+    classified?: [string | undefined, string][];
+  } = {},
 ): void {
   h.ds.worker = { killed: false };
   const deliver = daemonEntry('deliverPassthroughToExistingSession', {
     isSessionTransferring: () => false, sessionStore: { updateSession: () => {} },
-    getBot: () => ({ config: {} }),
+    getBot: () => ({ config: { cliId: 'claude-code' } }),
     buildTurnParticipants: () => ({ participants: [{ openId: 'ou_alice', isBot: false }], incomplete: false }),
     beginReplyTargetTurn,
     // The delivery path classifies local CLI commands per CLI and asks whether
     // the payload only exists in the CLI's TUI (output-only notice); neutral by
-    // default, flipped by the notice tests below.
-    isLocalCliCommandFor: () => seams.local ?? false,
-    isOutputOnlyCliCommandFor: () => seams.outputOnly ?? false,
+    // default, flipped by the notice tests below. Both receive the session's
+    // frozen CLI (else the bot's), which the notice tests assert.
+    isLocalCliCommandFor: (cliId: string | undefined, cmd: string) => {
+      seams.classified?.push([cliId, cmd]);
+      return seams.local ?? false;
+    },
+    isOutputOnlyCliCommandFor: (cliId: string | undefined, cmd: string) => {
+      seams.classified?.push([cliId, cmd]);
+      return seams.outputOnly ?? false;
+    },
     // Only the output-only notice reaches these; every other case leaves them
     // untouched.
     sessionReply: seams.reply ?? vi.fn(async () => undefined),
@@ -1143,6 +1153,24 @@ describe('dispatch user IPC end-to-end identity binding', () => {
     const [anchor, text] = reply.mock.calls[0]! as unknown as [string, string];
     expect(anchor).toBe('om_root');
     expect(text).toBe('daemon.passthrough_output_only|/compact');
+  });
+
+  it('classifies with the session CLI, falling back to the bot config', async () => {
+    const frozen = harness();
+    frozen.ds.session = { sessionId: 'source-session', cliId: 'oh-my-pi' };
+    const classified: [string | undefined, string][] = [];
+    deliverPassthrough(frozen, 'om_cli', undefined, { outputOnly: true, classified });
+    await vi.waitFor(() => expect(classified.length).toBeGreaterThan(0));
+    expect(classified[0]).toEqual(['oh-my-pi', '/compact']);
+
+    // A session persisted before `cliId` existed must still reach the CLI table
+    // instead of classifying as a bare cross-CLI name.
+    const legacy = harness();
+    legacy.ds.session = { sessionId: 'source-session' };
+    const fallback: [string | undefined, string][] = [];
+    deliverPassthrough(legacy, 'om_cli2', undefined, { outputOnly: true, classified: fallback });
+    await vi.waitFor(() => expect(fallback.length).toBeGreaterThan(0));
+    expect(fallback[0]![0]).toBe('claude-code');
   });
 
   it('stays silent for a local toggle and survives a rejected notice', async () => {

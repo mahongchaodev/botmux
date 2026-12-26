@@ -23,7 +23,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { MAX_SLASH_COMMAND_LENGTH } from '../../core/passthrough-commands.js';
+import { MAX_CLI_VERSION_LENGTH, MAX_SLASH_COMMAND_LENGTH } from '../../core/passthrough-commands.js';
 import { resolveCommandAsync } from './registry.js';
 
 export interface NativeSlashCommandSpec {
@@ -150,7 +150,11 @@ export async function probeOmpNativeCommands(
         if (!sessionRequested) {
           if (message.id !== 1) continue;
           const agentInfo = asRecord(asRecord(message.result)?.agentInfo);
-          if (typeof agentInfo?.version === 'string') version = agentInfo.version;
+          // Bounded where it enters the model: the card renders it, and the live
+          // probe result reaches the card before any cache read.
+          if (typeof agentInfo?.version === 'string' && agentInfo.version.length <= MAX_CLI_VERSION_LENGTH) {
+            version = agentInfo.version;
+          }
           startSession();
           continue;
         }

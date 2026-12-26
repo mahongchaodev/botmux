@@ -33,8 +33,11 @@ function epipeBin(): string {
   const path = join(dir, 'epipe-omp');
   writeFileSync(path, [
     '#!/bin/sh',
-    'printf \'{"jsonrpc":"2.0","id":1,"result":{"agentInfo":{"version":"0.0.0-epipe"}}}\\n\'',
+    // Close the read end FIRST: the probe's very next write (`session/new`,
+    // sent after this initialize response) then always hits a closed pipe —
+    // no race with the parent's event loop.
     'exec 0<&-',
+    'printf \'{"jsonrpc":"2.0","id":1,"result":{"agentInfo":{"version":"0.0.0-epipe"}}}\\n\'',
     'sleep 5',
     '',
   ].join('\n'));
@@ -79,9 +82,10 @@ function serialOnlyBin(): string {
 
 describe('probeOmpNativeCommands process edges', () => {
   it('survives a CLI that closes stdin mid-handshake', async () => {
-    // Without a stdin 'error' listener this rejects the whole process.
+    // Without a stdin 'error' listener the EPIPE is an uncaught exception that
+    // takes the runner down; with it, the probe degrades to a clean rejection.
     await expect(probeOmpNativeCommands({ bin: epipeBin(), timeoutMs: 8_000 }))
-      .rejects.toThrow(/exited before advertising|timed out/i);
+      .rejects.toThrow(/exited before advertising its command catalog/);
   });
 
   it('rejects instead of crashing when the binary exits before the handshake', async () => {

@@ -96,6 +96,10 @@ export const SLASH_COMMAND_SHAPE = /^\/[a-z0-9][a-z0-9:_-]*$/;
  *  card payload. */
 export const MAX_SLASH_COMMAND_LENGTH = 64;
 
+/** Longest self-reported CLI version kept anywhere it is rendered (the ④ card
+ *  source note). Applied where the value enters, not only on the disk read. */
+export const MAX_CLI_VERSION_LENGTH = 64;
+
 /** Runner adapters speak a framed stdin protocol, not an interactive TUI; ebsd
  * requires every user message to pass through its service-user envelope and
  * structured turn ledger. Raw passthrough (a literal `/compact\n` written to the

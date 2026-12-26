@@ -7346,7 +7346,9 @@ describe('handleCommand', () => {
         expect(passthroughLine).toContain('/compact');
         expect(passthroughLine).not.toContain('/skill:lark-cli');
         // The pointer still counts the catalog-only names (tally == card ④).
-        expect(replyContent).toContain('/list-slash-command');
+        // The pointer line is the user-visible half of the fold: it must still
+        // count every catalog name (tally == card ④), even the inline ones.
+        expect(replyContent).toContain('…另有 3 条 CLI 原生命令，用 /list-slash-command 查看');
       } finally {
         native.__testOnly_configureNativeCommandCache(undefined);
         rmSync(cacheDir, { recursive: true, force: true });
