@@ -224,7 +224,7 @@ Claude Code 等其它 CLI 的 `/effort` 仍按下面的透传规则处理。
 
 `/fast` 仅对 Codex 生效：切换 Codex 原生的 service tier 档位，流式卡片会显示只读的 `⚡ <档位>` 徽标，如实反映 Codex 实际运行的档位。在 RPC 输入模式或 Mojo 后端上，`/fast` 仍走透传分支，会被 fail-closed 明确拒绝、给出提示，而不会静默生效。Riff 后端则按上一段处理：`/fast` 不进透传，而是作为普通消息封装成一次远端任务，同样不会切换档位。
 
-部分 CLI 还有 adapter 默认放行的命令：Claude Code / Codex / Seed / Relay / TRAE CLI（`traex`）默认放行 `/goal`，因此新话题第一条发 `/goal ...` 也会先启动/选择仓库，再把 `/goal ...` 原样投给 CLI。`/goal` 的子命令和行为以所用 CLI 版本为准。
+部分 CLI 还有 adapter 默认放行的命令：Claude Code / Codex / Seed / Relay / TRAE CLI（`traex`）/ OMP（`oh-my-pi`）默认放行 `/goal`，因此新话题第一条发 `/goal ...` 也会先启动/选择仓库，再把 `/goal ...` 原样投给 CLI。`/goal` 的子命令和行为以所用 CLI 版本为准。
 
 **Antigravity 交互式弹窗保护**：Antigravity CLI（`agy`）的 `/usage`、`/context`、`/mcp`、`/diff` 会打开需要按 `Esc` 退出的全屏交互式 TUI 弹窗、不回传飞书并占住焦点，因此 Antigravity 适配器默认排除这四条命令并在飞书直接拦截提示（可改用 `/term` 或 `/status`）；`/model`、`/effort`、`/plugin` 不带参数时同样会弹出选择器，裸发会被拦截提示，附带参数（如 `/model <模型名>`、`/effort high`、`/plugin list`）时仍正常透传。
 

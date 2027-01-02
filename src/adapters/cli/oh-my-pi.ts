@@ -272,6 +272,10 @@ export function createOhMyPiAdapter(
     injectsSessionContext: true,
     pluginDir: OMP_PLUGIN_DIR,
     skillDelivery: { nativeKind: 'claude-plugin', supportsScopedSession: true, supportsExclusive: false },
+    // OMP's built-in /goal starts (and manages) goal mode for the session.
+    // Adapter-scoped so a new topic whose first message is /goal ... can
+    // cold-start the session and deliver the command literally.
+    defaultPassthroughCommands: ['/goal'],
 
     // OMP positional prompts are not an auto-submit channel; stdin injection is
     // the reliable path.

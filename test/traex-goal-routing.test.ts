@@ -1,12 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { createTraexAdapter } from '../src/adapters/cli/traex.js';
 import { createCodexAdapter } from '../src/adapters/cli/codex.js';
+import { createOhMyPiAdapter } from '../src/adapters/cli/oh-my-pi.js';
 import { classifySlash, type SlashRouteInput } from '../src/core/command-router.js';
 import { PASSTHROUGH_COMMANDS } from '../src/core/passthrough-commands.js';
 
 describe.each([
   ['TRAE CLI', createTraexAdapter],
   ['Codex', createCodexAdapter],
+  ['OMP', createOhMyPiAdapter],
 ] as const)('%s native goal routing', (_name, createAdapter) => {
   function input(text: string): SlashRouteInput {
     const adapter = createAdapter();
